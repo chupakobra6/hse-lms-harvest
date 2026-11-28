@@ -21,7 +21,7 @@ from .cleanup import run_cleanup
 from .cli_args import build_parser
 from .club404 import export as export_club404
 from .course import resolve_course_url
-from .coverage import coverage_scope, make_coverage
+from .coverage import COVERAGE_VERSION, coverage_scope, make_coverage
 from .credentials import (
     CredentialError,
     credentials_status,
@@ -283,7 +283,9 @@ async def run_harvest(args: argparse.Namespace) -> int:
     errors: list[str] = []
     resolved_start_url = args.url
     file_cache = None if args.no_file_cache else FileCache(Path(args.file_cache_dir))
-    page_reuse = load_page_reuse_index(args, out_root, out_dir, logger)
+    page_reuse = (
+        None if args.resume_latest else load_page_reuse_index(args, out_root, out_dir, logger)
+    )
     reused_page_count = 0
     resumed_from = ""
     pending: list[str] = []
@@ -363,11 +365,16 @@ async def run_harvest(args: argparse.Namespace) -> int:
         resume_confirmed: set[str] = set()
         resume_order: dict[str, int] = {}
         if args.resume_dump or args.resume_latest:
+            scope = coverage_scope(args, resolved_start_url)
+            if args.resume_latest:
+                page_reuse = load_page_reuse_index(
+                    args, out_root, out_dir, logger, resume_scope=scope, diagnostics=diagnostics
+                )
             compatible = (
                 page_reuse is not None
-                and page_reuse.coverage.get("version") == 1
+                and page_reuse.coverage.get("version") == COVERAGE_VERSION
                 and page_reuse.coverage.get("status") == "partial"
-                and page_reuse.coverage.get("scope") == coverage_scope(args, resolved_start_url)
+                and page_reuse.coverage.get("scope") == scope
             )
             if args.resume_dump and not compatible:
                 await close_context(context, logger, diagnostics)
@@ -529,7 +536,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
             {
                 "manifest_path": str(out_dir / "manifest.json"),
                 "coverage_status": manifest["coverage"]["status"],
-                "coverage_version": 1,
+                "coverage_version": COVERAGE_VERSION,
             }
         )
     )

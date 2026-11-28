@@ -3,11 +3,12 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 
-from .coverage import capture_contract
+from .coverage import COVERAGE_VERSION, capture_contract
 from .debug import DiagnosticRecorder, RunLogger, safe_url
 from .downloads import concise_error, download_files, page_download_links
 from .file_cache import FileCache
@@ -15,6 +16,7 @@ from .manifest import (
     clone_page_for_reuse,
     latest_manifest_path,
     load_manifest,
+    manifest_paths,
     metadata_has_validators,
     metadata_matches,
     page_content_fingerprint,
@@ -41,47 +43,132 @@ def load_page_reuse_index(
     out_root: Path,
     out_dir: Path,
     logger: RunLogger,
+    *,
+    resume_scope: dict[str, object] | None = None,
+    diagnostics: DiagnosticRecorder | None = None,
 ) -> PageReuseIndex | None:
     if args.page_cache == "off":
         logger.log("page cache disabled")
         return None
 
-    manifest_path: Path | None
-    if getattr(args, "resume_dump", None) or args.reuse_dump:
-        reuse_target = (
-            Path(getattr(args, "resume_dump", None) or args.reuse_dump).expanduser().resolve()
-        )
+    explicit_resume = getattr(args, "resume_dump", None)
+    if explicit_resume or args.reuse_dump:
+        reuse_target = Path(explicit_resume or args.reuse_dump).expanduser().resolve()
         manifest_path = (
             reuse_target if reuse_target.name == "manifest.json" else reuse_target / "manifest.json"
         )
         if not manifest_path.is_file():
             raise RuntimeError(f"reuse dump manifest not found: {manifest_path}")
+        reuse = _index_manifest(manifest_path, load_manifest(manifest_path))
+    elif resume_scope is not None:
+        reuse = _load_automatic_resume_index(out_root, out_dir, resume_scope, diagnostics)
     else:
         manifest_path = latest_manifest_path(out_root, exclude=out_dir)
+        reuse = (
+            _index_manifest(manifest_path, load_manifest(manifest_path)) if manifest_path else None
+        )
 
-    if manifest_path is None:
+    if reuse is None:
         logger.log("page cache has no previous manifest")
         return None
 
+    is_resume_checkpoint = (explicit_resume or resume_scope is not None) and reuse.coverage.get(
+        "status"
+    ) == "partial"
+    if not reuse.pages_by_url and not is_resume_checkpoint:
+        logger.log(f"page cache empty in {reuse.manifest_path}")
+        return None
+
+    logger.log(f"page cache loaded {len(reuse.pages_by_url)} URLs from {reuse.dump_dir}")
+    return reuse
+
+
+def _index_manifest(manifest_path: Path, manifest: dict[str, Any]) -> PageReuseIndex:
     pages_by_url: dict[str, PageCapture] = {}
-    manifest = load_manifest(manifest_path)
+    coverage = manifest.get("coverage")
+    if not isinstance(coverage, dict):
+        coverage = {}
     for page in pages_from_manifest(manifest):
         for url in (page.url, page.final_url):
             key = strip_fragment(url)
             if key:
                 pages_by_url.setdefault(key, page)
 
-    if not pages_by_url:
-        logger.log(f"page cache empty in {manifest_path}")
-        return None
-
-    logger.log(f"page cache loaded {len(pages_by_url)} URLs from {manifest_path.parent}")
     return PageReuseIndex(
         manifest_path=manifest_path,
         dump_dir=manifest_path.parent,
         pages_by_url=pages_by_url,
-        coverage=manifest.get("coverage") or {},
+        coverage=coverage,
     )
+
+
+def _load_automatic_resume_index(
+    out_root: Path,
+    out_dir: Path,
+    scope: dict[str, object],
+    diagnostics: DiagnosticRecorder | None,
+) -> PageReuseIndex | None:
+    paths: list[tuple[float, Path]] = []
+    for path in manifest_paths(out_root):
+        if out_dir in path.parents:
+            continue
+        try:
+            paths.append((path.stat().st_mtime, path))
+        except OSError as exc:
+            _warn_skipped_manifest(diagnostics, path, exc)
+
+    fallback = None
+    for _, path in sorted(paths, key=lambda entry: entry[0], reverse=True):
+        try:
+            manifest = load_manifest(path)
+            if not isinstance(manifest, dict):
+                raise ValueError("manifest must be a JSON object")
+            coverage = manifest.get("coverage")
+            matches_scope = (
+                isinstance(coverage, dict)
+                and coverage.get("version") == COVERAGE_VERSION
+                and coverage.get("scope") == scope
+                and coverage.get("status") in ("partial", "complete")
+            )
+            if not matches_scope and fallback is not None:
+                continue
+            if matches_scope:
+                _validate_resume_urls(coverage)
+            pages = manifest.get("pages", None if matches_scope else [])
+            if not isinstance(pages, list) or not all(isinstance(page, dict) for page in pages):
+                raise ValueError("manifest pages must be a list of objects")
+            reuse = _index_manifest(path, manifest)
+            if matches_scope:
+                if coverage["status"] == "complete" and not reuse.pages_by_url:
+                    raise ValueError("complete manifest contains no pages")
+                return reuse
+            if reuse.pages_by_url:
+                fallback = reuse
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+            _warn_skipped_manifest(diagnostics, path, exc)
+
+    # Keep the ordinary page cache available when there is no matching checkpoint.
+    return fallback
+
+
+def _validate_resume_urls(coverage: dict[str, Any]) -> None:
+    for key in ("confirmed_urls", "remaining_urls"):
+        urls = coverage.get(key)
+        if not isinstance(urls, list) or not all(
+            isinstance(url, str) and url.strip() for url in urls
+        ):
+            raise ValueError(f"coverage.{key} must be a list of URLs")
+
+
+def _warn_skipped_manifest(
+    diagnostics: DiagnosticRecorder | None, path: Path, exc: Exception
+) -> None:
+    if diagnostics is not None:
+        diagnostics.warning(
+            "resume_manifest_unreadable",
+            "Unreadable or invalid manifest skipped while selecting a resume checkpoint",
+            details={"dump": path.parent.name, "exception": type(exc).__name__},
+        )
 
 
 async def maybe_reuse_page(

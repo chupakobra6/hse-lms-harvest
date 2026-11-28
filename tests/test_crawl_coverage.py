@@ -248,6 +248,104 @@ def test_trust_and_changed_scope_cannot_silently_certify_or_resume(tmp_path, cou
     assert unverified["coverage"]["confirmed_urls"] == []
 
 
+def test_resume_latest_skips_other_scopes_and_stops_at_compatible_complete(tmp_path, course_source):
+    source = course_source
+    options = ("--download-files", "--refresh-start-page", "--max-pages", "1")
+    harvest(tmp_path, source, *options, "--resume-latest")
+    code, previous, partial = harvest(tmp_path, source, *options, "--resume-latest")
+    assert code == 1
+    assert len(partial["coverage"]["confirmed_urls"]) == 2
+
+    code, _, other = harvest(tmp_path, source, *options, "--skip-lms-file-server")
+    assert code == 1
+    assert other["coverage"]["scope"] != partial["coverage"]["scope"]
+
+    code, _, complete = harvest(tmp_path, source, *options, "--resume-latest")
+    assert code == 0
+    assert complete["resumed_from"] == str(previous)
+    assert len(complete["coverage"]["confirmed_urls"]) == 3
+    assert complete["coverage"]["remaining_urls"] == []
+
+    harvest(tmp_path, source, *options, "--skip-lms-file-server")
+    code, _, restarted = harvest(tmp_path, source, *options, "--resume-latest")
+    assert code == 1
+    assert restarted["resumed_from"] == ""
+    assert len(restarted["coverage"]["confirmed_urls"]) == 1
+
+
+@pytest.mark.parametrize("contents", ["{", "[]"])
+def test_resume_latest_skips_unreadable_manifest(tmp_path, course_source, contents):
+    code, previous, _ = harvest(tmp_path, course_source, "--max-pages", "1")
+    assert code == 1
+    unreadable = previous.parent.parent / "unreadable" / "manifest.json"
+    unreadable.parent.mkdir()
+    unreadable.write_text(contents)
+
+    code, current, complete = harvest(tmp_path, course_source, "--resume-latest")
+    assert code == 0
+    assert complete["resumed_from"] == str(previous)
+    assert len(complete["coverage"]["confirmed_urls"]) == 3
+    events = (current.parent / "debug" / "events.jsonl").read_text()
+    assert "resume_manifest_unreadable" in events
+
+
+@pytest.mark.parametrize("invalid_field", ["pages", "confirmed_urls", "remaining_urls"])
+def test_resume_latest_skips_invalid_checkpoint(tmp_path, course_source, invalid_field):
+    code, previous, broken = harvest(tmp_path, course_source, "--max-pages", "1")
+    assert code == 1
+    if invalid_field == "pages":
+        broken["pages"][0]["index"] = "oops"
+    else:
+        broken["coverage"][invalid_field] = [3] if invalid_field == "confirmed_urls" else "oops"
+    invalid = previous.parent.parent / "invalid" / "manifest.json"
+    invalid.parent.mkdir()
+    invalid.write_text(json.dumps(broken))
+
+    code, current, complete = harvest(tmp_path, course_source, "--resume-latest")
+    assert code == 0
+    assert complete["resumed_from"] == str(previous)
+    assert len(complete["coverage"]["confirmed_urls"]) == 3
+    events = (current.parent / "debug" / "events.jsonl").read_text()
+    assert "resume_manifest_unreadable" in events
+
+
+def test_resume_latest_skips_dangling_manifest(tmp_path, course_source):
+    code, previous, _ = harvest(tmp_path, course_source, "--max-pages", "1")
+    assert code == 1
+    dangling = previous.parent.parent / "dangling" / "manifest.json"
+    dangling.parent.mkdir()
+    dangling.symlink_to(dangling.with_name("missing.json"))
+
+    code = asyncio.run(run_harvest(args_for(tmp_path, course_source, "--resume-latest")))
+    assert code == 0
+    dangling.unlink()
+    current = latest_manifest_path(tmp_path / "dumps")
+    complete = json.loads(current.read_text())
+    assert complete["resumed_from"] == str(previous)
+    events = (current.parent / "debug" / "events.jsonl").read_text()
+    assert "resume_manifest_unreadable" in events
+
+
+def test_explicit_resume_accepts_checkpoint_before_first_page(tmp_path, course_source, monkeypatch):
+    import hse_lms_harvest.cli as cli
+
+    async def interrupt_root(*args, **kwargs):
+        raise RuntimeError("fixture interruption before first page")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(cli, "capture_page", interrupt_root)
+        code, previous, checkpoint = harvest(tmp_path, course_source)
+    assert code == 1
+    assert checkpoint["coverage"]["status"] == "partial"
+    assert checkpoint["coverage"]["remaining_urls"] == [course_source.url + "/course/view.php?id=1"]
+    assert checkpoint["pages"] == []
+
+    code, _, complete = harvest(tmp_path, course_source, "--resume-dump", str(previous))
+    assert code == 0
+    assert complete["resumed_from"] == str(previous)
+    assert len(complete["coverage"]["confirmed_urls"]) == 3
+
+
 def test_resume_moves_past_persistently_broken_first_link(tmp_path, course_source):
     source = course_source
     source.failed = {"/mod/page/view.php?id=1"}
