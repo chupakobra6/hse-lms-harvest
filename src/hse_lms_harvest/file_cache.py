@@ -3,8 +3,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .privacy import strip_fragment
 
@@ -59,20 +62,23 @@ class FileCache:
         cache_path = self.files_dir / f"{digest[:2]}" / f"{digest}{suffix}"
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         if not cache_path.exists() or file_digest(cache_path) != digest:
-            temporary = cache_path.with_suffix(cache_path.suffix + ".tmp")
-            temporary.write_bytes(body)
-            temporary.replace(cache_path)
+            _write_cache_file(cache_path, body)
 
-        self.index[cache_key(url)] = {
-            "path": str(cache_path.relative_to(self.root)),
-            "sha256": digest,
-            "content_type": metadata.content_type,
-            "content_disposition": metadata.content_disposition,
-            "content_length": metadata.content_length,
-            "etag": metadata.etag,
-            "last_modified": metadata.last_modified,
-        }
-        self.save()
+        with _index_write_lock(self.index_path.with_suffix(".lock")):
+            index = self._load_index()
+            index[cache_key(url)] = {
+                "path": str(cache_path.relative_to(self.root)),
+                "sha256": digest,
+                "content_type": metadata.content_type,
+                "content_disposition": metadata.content_disposition,
+                "content_length": metadata.content_length,
+                "etag": metadata.etag,
+                "last_modified": metadata.last_modified,
+            }
+            _write_cache_file(
+                self.index_path, json.dumps(index, ensure_ascii=False, indent=2).encode()
+            )
+            self.index = index
         return cache_path
 
     def materialize(self, entry: dict[str, object], target: Path) -> Path | None:
@@ -93,12 +99,6 @@ class FileCache:
         path = str(entry.get("path") or "")
         return self.root / path
 
-    def save(self) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        tmp = self.index_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.index, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.index_path)
-
     def _load_index(self) -> dict[str, dict[str, object]]:
         if not self.index_path.exists():
             return {}
@@ -107,6 +107,34 @@ class FileCache:
         except json.JSONDecodeError:
             return {}
         return data if isinstance(data, dict) else {}
+
+
+@contextmanager
+def _index_write_lock(path: Path) -> Iterator[None]:
+    # Keep one stable file to lock while index.json is atomically replaced.
+    with path.open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            yield
+
+
+def _write_cache_file(path: Path, content: bytes) -> None:
+    with TemporaryDirectory(dir=path.parent, prefix=".cache-write-") as staging:
+        temporary = Path(staging) / path.name
+        temporary.write_bytes(content)
+        temporary.replace(path)
 
 
 def metadata_from_headers(headers: dict[str, str]) -> FileMetadata:
