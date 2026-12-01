@@ -205,10 +205,20 @@ make smoke
 
 | Путь | Назначение |
 | --- | --- |
-| `src/hse_lms_harvest/cli.py`, `cli_args.py` | Команды, параметры, настройки по умолчанию и очередь страниц. |
-| `src/hse_lms_harvest/capture.py`, `classify.py` | Извлечение текста, ссылок, дополнительных условий; классификация и фильтры навигации. |
-| `src/hse_lms_harvest/downloads.py`, `file_cache.py`, `page_cache.py` | Скачивание, ограничения, проверка и повторное использование файлов и страниц. |
-| `src/hse_lms_harvest/manifest.py`, `render.py` | Чтение и миграция manifest, отпечатки содержимого, JSON и Markdown. |
-| `src/hse_lms_harvest/auth.py`, `credentials.py` | Вход и внешний помощник хранения секрета. |
-| `src/hse_lms_harvest/debug.py`, `privacy.py`, `cleanup.py` | Диагностика, скрытие приватных значений и очистка артефактов. |
-| `tests/` | Проверки контрактов без запросов к живой LMS. |
+| `src/hse_lms_harvest/cli_args.py` | Схема argparse, параметры, значения по умолчанию и справка. |
+| `src/hse_lms_harvest/cli.py` | Точка входа CLI, команды, управление Playwright и очередь страниц. |
+| `src/hse_lms_harvest/capture.py` | Чтение страниц, текста, ссылок и дополнительных условий. |
+| `src/hse_lms_harvest/classify.py` | Классификация ссылок, файлов, медиа, материалов Moodle и потенциально опасной навигации. |
+| `src/hse_lms_harvest/downloads.py` | Скачивание и ограничение вложений. |
+| `src/hse_lms_harvest/render.py` | Запись `manifest.json`, `navigation.*`, `pages/*.json`, компактного `pages/*.md` и `summary.md`. |
+| `src/hse_lms_harvest/manifest.py` | Чтение и миграция старых manifest, отпечатки страниц и атомарная запись manifest. |
+| `src/hse_lms_harvest/coverage.py` | Версия и условия захвата, область обхода, подтверждённые страницы и полнота результата. |
+| `src/hse_lms_harvest/page_cache.py` | Индекс кэша страниц, проверка метаданных и восстановление файлов страницы. |
+| `src/hse_lms_harvest/file_cache.py` | Постоянный кэш файлов, метаданные, повторное использование через жёсткую ссылку или копию. |
+| `src/hse_lms_harvest/privacy.py` | Скрытие приватных значений и безопасные URL. |
+| `src/hse_lms_harvest/debug.py`, `cleanup.py` | `RunLogger`, снимки, структурированная диагностика, материалы ошибок и очистка артефактов. |
+| `src/hse_lms_harvest/text.py` | Нормализация текста, slug и подавление повторных строк. |
+| `src/hse_lms_harvest/model.py` | Модели `Link`, `Button` и `PageCapture` на основе dataclass. |
+| `src/hse_lms_harvest/credentials.py`, `auth.py` | Внешний помощник хранения секрета и процесс входа. |
+| `src/hse_lms_harvest/course.py` | Сопоставление курсов. |
+| `tests/` | Проверки публичных контрактов без запросов к живой LMS. |

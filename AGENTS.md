@@ -61,22 +61,8 @@
 - Диагностические артефакты из `debug/` считаются приватными: они могут содержать видимый текст LMS и скриншоты.
 
 ## Карта кода
-- `src/hse_lms_harvest/cli_args.py` — argparse-схема команд, defaults и help text.
-- `src/hse_lms_harvest/cli.py` — CLI entrypoint, команды, Playwright orchestration и очередь страниц.
-- `src/hse_lms_harvest/capture.py`, `downloads.py` — чтение страниц и дополнительных условий, скачивание вложений.
-- `src/hse_lms_harvest/classify.py` — классификация ссылок, файлов, медиа, Moodle artifacts и потенциально опасной навигации.
-- `src/hse_lms_harvest/render.py` — запись `manifest.json`, `navigation.*`, `pages/*.json`, компактного `pages/*.md` и `summary.md`.
-- `src/hse_lms_harvest/manifest.py` — чтение старых manifest, миграция дампов, page fingerprints и атомарная запись manifest.
-- `src/hse_lms_harvest/coverage.py` — версия/условия захвата, область обхода, подтверждённые страницы и полнота результата.
-- `src/hse_lms_harvest/page_cache.py` — индекс кэша страниц, проверка метаданных и восстановление файлов страницы.
-- `src/hse_lms_harvest/file_cache.py` — постоянный кэш файлов, метаданные, повторное использование через жёсткую ссылку или копию.
-- `src/hse_lms_harvest/privacy.py` — redaction/safe URL helpers.
-- `src/hse_lms_harvest/debug.py` — `RunLogger`, screenshots, structured diagnostics, error bundles.
-- `src/hse_lms_harvest/text.py` — нормализация текста, slug, подавление повторяющихся строк.
-- `src/hse_lms_harvest/model.py` — dataclass-модель `Link`, `Button`, `PageCapture`.
-- `src/hse_lms_harvest/credentials.py`, `auth.py` — хранение credentials и login flow. Не расширяй их в сторону обхода авторизации.
-- `src/hse_lms_harvest/course.py` — course matching.
-- `tests/` — unit-тесты на публичные контракты. При изменении поведения обновляй или добавляй тест рядом с соответствующим модулем.
+
+Открывай [карту модулей](README.md#устройство-проекта), когда нужно найти владельца поведения. При изменении поведения обновляй или добавляй тест рядом с соответствующим модулем.
 
 ## Рабочий процесс
 - Перед изменениями прочитай ближайший код и существующие тесты; следуй текущим паттернам проекта.
