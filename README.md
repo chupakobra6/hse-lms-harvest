@@ -72,7 +72,7 @@ uv run hse-lms-harvest credentials set \
 - Успешный `get` возвращает `secret`, остальные успешные операции — `{}`. Ошибка содержит поле `error`: `not-found`, `locked`, `interaction-required`, `access-denied` или `user-canceled`.
 - Помощник работает без интерактивных подтверждений; таймаут вызова — 10 секунд. Пароль не передаётся в аргументах, переменных окружения или диагностике. Для настройки из другого процесса есть `credentials set --password-stdin`.
 
-`credentials status --source smart_lms`, `credentials status --source netology` и `credentials status --source club404` проверяют доступность через `check`, не запрашивая пароль. `credentials delete --source <платформа>` удаляет только выбранный секрет и его имя пользователя; общие настройки остаются, пока настроена вторая платформа. `HSE_LMS_PASSWORD` не читается ни из `.env`, ни из окружения. Фоновый вход сообщает о недоступном секрете или ошибке авторизации и не ждёт ручного ввода.
+`credentials status --source smart_lms`, `credentials status --source netology` и `credentials status --source club404` проверяют доступность через `check`, не запрашивая пароль. `credentials delete --source <платформа>` удаляет только выбранный секрет и его имя пользователя. Общие настройки сохраняются, пока настроен хотя бы один источник. `HSE_LMS_PASSWORD` не читается ни из `.env`, ни из окружения. Фоновый вход сообщает о недоступном секрете или ошибке авторизации и не ждёт ручного ввода.
 
 Сбор курса:
 
@@ -197,7 +197,7 @@ make doctor
 make smoke
 ```
 
-`make smoke` использует `about:blank` и временные каталоги, поэтому доступ к LMS не требуется. Проверки по типу изменения описаны в [AGENTS.md](AGENTS.md).
+`make smoke` открывает `about:blank` без доступа к LMS. Каждый запуск получает свой временный профиль и дамп и удаляет их при завершении. Для разбора дампа укажите отдельные `--profile` и `--out` в прямом вызове `harvest`. Проверки по типу изменения описаны в [AGENTS.md](AGENTS.md).
 
 <a id="repository-map"></a>
 

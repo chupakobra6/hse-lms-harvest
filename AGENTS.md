@@ -52,7 +52,7 @@
 - Общее ожидание `networkidle` по умолчанию отключено ради скорости; корневые `/course/view.php` ждут короткий `--course-network-idle-timeout-ms`, чтобы не потерять лениво загружаемое оглавление. Не добавляй долгие sleep без теста и причины.
 
 ## Приватность и секреты
-- Пароли Smart LMS и Netology хранятся только через внешний noninteractive JSON helper: `credentials set --source smart_lms|netology --credential-helper /absolute/path` сохраняет в общем `.env` два имени пользователя, helper и service. Контракт операций описан в README; `HSE_LMS_PASSWORD` не читать ни из файла, ни из окружения.
+- Пароли Smart LMS, Netology и club404 хранятся только через внешний noninteractive JSON helper. Общую конфигурацию `.env` и команды настройки описывает [README](README.md#quick-start). `HSE_LMS_PASSWORD` не читать ни из файла, ни из окружения.
 - Секрет передавать helper только через stdin; timeout — 10 секунд. Его stdout/stderr не включать в ошибки. `status` использует `check`, а headless auto-login при недоступном секрете завершается с диагностикой без ожидания ручного входа.
 - Никогда не коммить и не включай в ответы содержимое `.env`, `.browser-profile/`, cookies, личные URL с токенами, private screenshots, `dumps/`, `harvest.log`.
 - Не печатай пароль, cookies, `sesskey`, auth headers или приватные query tokens.
@@ -84,8 +84,7 @@
 - Автоформатирование: `uv run ruff format .`
 - Полная локальная проверка: `make check`
 - Проверка CLI entrypoints: `make doctor`
-- Безопасный smoke test без LMS:
-  `uv run hse-lms-harvest harvest --url about:blank --profile /tmp/hse-lms-harvest-profile --out /tmp/hse-lms-harvest-smoke --max-pages 1 --headless`
+- Безопасная проверка браузерного сбора без LMS: `make smoke`.
 - Компактная диагностика включена по умолчанию: `--debug-dump-mode on-error`. Для полного HTML при сложном UI-баге используй `--debug-dump-mode verbose`; для минимального дампа `--debug-dump-mode off --screenshot-mode off`.
 - Очистка rebuildable/heavy artifacts:
   `uv run hse-lms-harvest cleanup --all --out dumps --profile .browser-profile`

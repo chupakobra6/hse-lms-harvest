@@ -37,10 +37,13 @@ doctor:
 	uv run hse-lms-harvest migrate --help >/dev/null
 
 smoke:
+	@smoke_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/hse-lms-harvest-smoke.XXXXXX") || exit 1; \
+	trap 'rm -rf -- "$$smoke_dir"' EXIT; \
 	uv run hse-lms-harvest harvest \
 		--url about:blank \
-		--profile /tmp/hse-lms-harvest-profile \
-		--out /tmp/hse-lms-harvest-smoke \
+		--profile "$$smoke_dir/profile" \
+		--out "$$smoke_dir/dumps" \
+		--no-file-cache \
 		--max-pages 1 \
 		--headless
 
