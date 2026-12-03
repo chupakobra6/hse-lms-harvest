@@ -1,7 +1,6 @@
 import asyncio
-import threading
 from collections import Counter
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +17,7 @@ from hse_lms_harvest.page_cache import PageReuseIndex, maybe_reuse_page
 
 
 @pytest.fixture
-def local_source():
+def local_source(serve_http):
     state = SimpleNamespace(
         body=b"first",
         etag='"v1"',
@@ -59,14 +58,8 @@ def local_source():
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    state.url = f"http://127.0.0.1:{server.server_port}"
-    yield state
-    server.shutdown()
-    server.server_close()
-    thread.join()
+    state.url = serve_http(Handler)
+    return state
 
 
 def diagnostic(tmp_path):

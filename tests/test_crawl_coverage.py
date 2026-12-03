@@ -3,7 +3,7 @@ import json
 import threading
 import time
 from collections import Counter
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +13,7 @@ from hse_lms_harvest.manifest import latest_manifest_path, render_dump_from_mani
 
 
 @pytest.fixture
-def course_source():
+def course_source(serve_http):
     state = SimpleNamespace(
         links=[1, 2],
         pages={},
@@ -68,14 +68,8 @@ def course_source():
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    state.url = f"http://127.0.0.1:{server.server_port}"
-    yield state
-    server.shutdown()
-    server.server_close()
-    thread.join()
+    state.url = serve_http(Handler)
+    return state
 
 
 def args_for(tmp_path, source, *extra):
