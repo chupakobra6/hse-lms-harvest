@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from collections import deque
 from contextlib import suppress
@@ -17,6 +18,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from .auth import auto_login
 from .capture import capture_has_network_disconnect, capture_page, should_queue_link
+from .catalog import catalog_year, course_id, filter_catalog
 from .cleanup import run_cleanup
 from .cli_args import build_parser
 from .club404 import export as export_club404
@@ -44,6 +46,7 @@ from .file_cache import FileCache
 from .manifest import (
     FORMAT_VERSION,
     manifest_paths,
+    page_from_data,
     render_dump,
     render_dump_from_manifest,
     write_manifest,
@@ -82,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
             run_credentials(args)
         elif args.command == "cleanup":
             run_cleanup(args)
+        elif args.command == "filter-catalog":
+            run_catalog_filter(args)
         elif args.command == "migrate":
             run_migrate(args)
         else:
@@ -112,6 +117,67 @@ def run_credentials(args: argparse.Namespace) -> None:
         print("Credentials deleted.")
         return
     raise RuntimeError(f"unknown credentials command: {args.credentials_command}")
+
+
+def run_catalog_filter(args: argparse.Namespace) -> None:
+    year = catalog_year(args.catalog_year)
+    paths = manifest_paths(Path(args.out))
+    if not paths:
+        raise RuntimeError("no manifest.json files found")
+    changed = skipped = cards = 0
+    for path in paths:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        data = manifest.get("pages") or []
+        if len(data) != 1 or not isinstance(data[0], dict):
+            skipped += 1
+            continue
+        page = page_from_data(data[0], filter_legacy=False)
+        if (
+            urlparse(page.url).hostname != "edu.hse.ru"
+            or urlparse(page.url).path != "/my/courses.php"
+            or urlparse(page.final_url).path != "/my/courses.php"
+        ):
+            skipped += 1
+            continue
+        before_ids = {course_id(link.url) for link in page.links} - {None}
+        count = filter_catalog(page, year)
+        if not count:
+            continue
+        cards += count
+        changed += 1
+        if args.apply:
+            outputs = [
+                path,
+                *(
+                    path.parent / name
+                    for name in ("summary.md", "navigation.md", "navigation.json")
+                ),
+            ]
+            outputs.extend((path.parent / "pages").glob("*"))
+            old_stats = {p: p.stat() for p in outputs if p.is_file() and not p.is_symlink()}
+            page.capture_contract = {}
+            page.source_metadata = {}
+            removed_ids = before_ids - {course_id(link.url) for link in page.links}
+            coverage = manifest.get("coverage")
+            if isinstance(coverage, dict):
+                for key in ("confirmed_urls", "remaining_urls"):
+                    if isinstance(coverage.get(key), list):
+                        coverage[key] = [
+                            url for url in coverage[key] if course_id(url) not in removed_ids
+                        ]
+                coverage["status"] = "unknown"
+                coverage["stop_reason"] = "local_catalog_filter"
+            manifest["local_catalog_filter"] = {"year": year, "older_cards_removed": count}
+            try:
+                render_dump(path.parent, manifest, [page], migrated=True)
+            finally:
+                for old_path, original in old_stats.items():
+                    if old_path.exists() and not old_path.is_symlink():
+                        os.chmod(old_path, original.st_mode & 0o7777)
+                        os.utime(old_path, ns=(original.st_atime_ns, original.st_mtime_ns))
+    print(
+        f"{'Updated' if args.apply else 'Would update'} {changed} catalogs, {cards} old cards; skipped {skipped} non-catalog snapshots."
+    )
 
 
 def run_migrate(args: argparse.Namespace) -> None:
@@ -226,6 +292,21 @@ async def page_looks_logged_in(page: Page, start_url: str) -> bool:
 
 
 async def run_harvest(args: argparse.Namespace) -> int:
+    if args.catalog_year:
+        catalog_year(args.catalog_year)
+        if args.course_title:
+            raise ValueError("--catalog-year cannot be combined with --course-title")
+        if (
+            urlparse(args.url).hostname != "edu.hse.ru"
+            or urlparse(args.url).path != "/my/courses.php"
+        ):
+            raise ValueError("--catalog-year requires the HSE course catalog URL")
+        if args.max_pages != 1:
+            raise ValueError("--catalog-year requires --max-pages 1")
+        if args.resume_dump or args.resume_latest or args.reuse_dump:
+            raise ValueError("--catalog-year cannot reuse or resume a catalog snapshot")
+        args.page_cache = "off"
+        args.network_idle_timeout_ms = max(args.network_idle_timeout_ms, 8000)
     if args.max_pages < 1:
         raise RuntimeError("--max-pages must be positive")
     if not 1 <= args.page_concurrency <= 3:
@@ -476,6 +557,12 @@ async def run_harvest(args: argparse.Namespace) -> int:
                         # page indexes if an earlier worker failed.
                         continue
                     capture, reused = result
+                    if args.catalog_year:
+                        if urlparse(capture.final_url).path != "/my/courses.php":
+                            capture.errors.append("catalog: redirected away from catalog")
+                        if not any(course_id(link.url) for link in capture.links):
+                            capture.errors.append("catalog: no course cards captured")
+                        filter_catalog(capture, args.catalog_year)
                     reused_page_count += int(reused)
                     pages.append(capture)
                     pending.remove(url_key)
@@ -484,6 +571,8 @@ async def run_harvest(args: argparse.Namespace) -> int:
                         "/course/section.php",
                     }
                     for link in capture.links:
+                        if args.catalog_year:
+                            continue
                         if (
                             args.assignments_only
                             and not from_course_outline

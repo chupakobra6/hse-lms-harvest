@@ -144,7 +144,7 @@ def link_from_data(data: dict[str, Any]) -> Link:
 def button_from_data(data: dict[str, Any]) -> Button:
     return Button(
         text=str(data.get("text") or ""),
-        kind=str(data.get("kind") or "button"),
+        kind=str(data["kind"]) if data.get("kind") is not None else "button",
         disabled=bool(data.get("disabled")),
         action_url=str(data.get("action_url") or ""),
     )

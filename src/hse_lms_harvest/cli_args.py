@@ -52,6 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_browser_args(harvest, headless=True)
     harvest.add_argument("--url", required=True, help="Course or assignment URL to start from.")
     harvest.add_argument(
+        "--catalog-year",
+        help="Keep current and unknown-year catalog cards; remove older academic years (YYYY/YYYY).",
+    )
+    harvest.add_argument(
         "--assignments-only",
         action="store_true",
         help="Follow assessments and their sections or announcements in Moodle, or schedule and practice in Netology.",
@@ -368,6 +372,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--latest-only",
         action="store_true",
         help="Only migrate the newest manifest found under --out.",
+    )
+
+    catalog_filter = subparsers.add_parser(
+        "filter-catalog", help="Filter old course cards from saved catalog snapshots."
+    )
+    catalog_filter.add_argument("--out", required=True, help="Catalog manifest or directory.")
+    catalog_filter.add_argument("--catalog-year", required=True, help="Academic year YYYY/YYYY.")
+    catalog_filter.add_argument(
+        "--apply", action="store_true", help="Rewrite eligible snapshots; default is dry-run."
     )
 
     return parser

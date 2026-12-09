@@ -5,7 +5,7 @@ import argparse
 from .model import PageCapture
 from .privacy import redact_url, strip_fragment
 
-CAPTURE_VERSION = 4
+CAPTURE_VERSION = 5
 COVERAGE_VERSION = 1
 
 
@@ -13,6 +13,7 @@ def capture_contract(args: argparse.Namespace) -> dict[str, object]:
     """Settings that change extracted HTML, independently of attachment policy."""
     return {
         "capture_version": CAPTURE_VERSION,
+        "catalog_year": getattr(args, "catalog_year", None),
         "open_netology_assignments": getattr(args, "open_netology_assignments", False),
         **{
             name: getattr(args, name)
