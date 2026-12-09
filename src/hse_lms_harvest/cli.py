@@ -45,6 +45,7 @@ from .downloads import block_heavy_page_resource
 from .file_cache import FileCache
 from .manifest import (
     FORMAT_VERSION,
+    latest_manifest_path,
     manifest_paths,
     page_from_data,
     render_dump,
@@ -55,6 +56,7 @@ from .model import PageCapture
 from .netology import course_page_visible, is_netology_url
 from .page_cache import load_page_reuse_index, maybe_reuse_page
 from .privacy import redact_url, strip_fragment
+from .snapshot_storage import RenderWriter
 from .text import stable_slug
 
 
@@ -356,6 +358,11 @@ async def run_harvest(args: argparse.Namespace) -> int:
         },
     )
 
+    try:
+        previous_manifest = latest_manifest_path(out_root, exclude=out_dir)
+    except OSError:
+        previous_manifest = None
+    previous_render = previous_manifest.parent if previous_manifest else None
     pages: list[PageCapture] = []
     visited: set[str] = set()
     queued: set[str] = set()
@@ -407,7 +414,16 @@ async def run_harvest(args: argparse.Namespace) -> int:
             }
         )
         if render:
-            render_dump(out_dir, manifest, pages)
+            writer = (
+                RenderWriter(out_dir, previous_render)
+                if sys.platform == "darwin" and previous_render is not None
+                else None
+            )
+            render_dump(out_dir, manifest, pages, writer=writer)
+            if writer and writer.count:
+                logger.log(
+                    f"shared unchanged render: {writer.count} files, {writer.shared_bytes} logical bytes"
+                )
         else:
             write_manifest(out_dir / "manifest.json", manifest)
 

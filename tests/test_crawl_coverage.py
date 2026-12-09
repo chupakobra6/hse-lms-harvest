@@ -376,3 +376,40 @@ def test_two_pages_capture_concurrently_without_losing_scope(tmp_path, course_so
     assert len(complete["pages"]) == len(complete["coverage"]["confirmed_urls"]) == 5
     assert len({page["url"] for page in complete["pages"]}) == 5
     assert source.max_active >= 2
+
+
+def test_repeated_full_harvest_shares_views_without_changing_history(tmp_path, course_source):
+    import sys
+
+    if sys.platform != "darwin":
+        pytest.skip("macOS clonefile")
+    from hse_lms_harvest.snapshot_storage import clone_file
+
+    probe = tmp_path / "probe"
+    probe.write_text("probe")
+    if not clone_file(probe, tmp_path / "probe-clone"):
+        pytest.skip("filesystem does not support clonefile")
+    source = course_source
+    code1, path1, first = harvest(tmp_path, source, "--page-cache", "off")
+    original_manifest = path1.read_bytes()
+    original_mtime = path1.stat().st_mtime_ns
+    code2, path2, second = harvest(tmp_path, source, "--page-cache", "off")
+    assert code1 == code2 == 0
+    assert path1 != path2
+    assert first["coverage"]["status"] == second["coverage"]["status"] == "complete"
+    assert path1.read_bytes() == original_manifest
+    assert path1.stat().st_mtime_ns == original_mtime
+    assert path2.stat().st_mtime_ns >= path1.stat().st_mtime_ns
+    log = (path2.parent / "harvest.log").read_text()
+    assert "shared unchanged render:" in log
+    previous = sorted((path1.parent / "pages").glob("*.md"))[0]
+    current = path2.parent / "pages" / previous.name
+    assert previous.read_bytes() == current.read_bytes()
+    assert previous.stat().st_ino != current.stat().st_ino
+    original = previous.read_bytes()
+    current.write_text("local edit")
+    assert previous.read_bytes() == original
+    code3, path3, third = harvest(tmp_path, source, "--resume-latest")
+    assert code3 == 0 and third["coverage"]["status"] == "complete"
+    assert path3 != path2
+    assert path1.read_bytes() == original_manifest

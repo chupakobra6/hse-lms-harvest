@@ -6,12 +6,17 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .model import Button, Link, PageCapture
+from .snapshot_storage import RenderWriter
 from .text import stable_slug
 
 
-def write_json(path: Path, data: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+def write_json(path: Path, data: object, writer: RenderWriter | None = None) -> None:
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    if writer:
+        writer.write(path, text)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
 
 LinkKey = tuple[str, str, str]
@@ -62,14 +67,18 @@ CONTEXT_BUTTON_PREFIXES = (
 
 
 def write_page_files(
-    out_dir: Path, page: PageCapture, suppressed_links: set[LinkKey] | None = None
+    out_dir: Path,
+    page: PageCapture,
+    suppressed_links: set[LinkKey] | None = None,
+    writer: RenderWriter | None = None,
 ) -> None:
     suppressed_links = suppressed_links or set()
     name = page_file_stem(page)
     page_dir = out_dir / "pages"
-    page_dir.mkdir(parents=True, exist_ok=True)
+    if writer is None:
+        page_dir.mkdir(parents=True, exist_ok=True)
 
-    write_json(page_dir / f"{name}.json", asdict(page))
+    write_json(page_dir / f"{name}.json", asdict(page), writer)
 
     text_lines = compact_text_lines(page.unique_text_lines or page.text_lines)
     lines = [
@@ -99,7 +108,9 @@ def write_page_files(
         lines.extend(["", "## Errors", ""])
         lines.extend(f"- {item}" for item in page.errors)
 
-    (page_dir / f"{name}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path = page_dir / f"{name}.md"
+    text = "\n".join(lines) + "\n"
+    writer.write(path, text) if writer else path.write_text(text, encoding="utf-8")
 
 
 def write_summary(
@@ -107,6 +118,7 @@ def write_summary(
     pages: list[PageCapture],
     common_lines: set[str],
     common_links: set[LinkKey] | None = None,
+    writer: RenderWriter | None = None,
 ) -> None:
     common_links = common_links or set()
     lines = [
@@ -154,16 +166,19 @@ def write_summary(
                 ):
                     lines.append(f"- {text_line}")
 
-    (out_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path = out_dir / "summary.md"
+    text = "\n".join(lines) + "\n"
+    writer.write(path, text) if writer else path.write_text(text, encoding="utf-8")
 
 
 def write_navigation(
     out_dir: Path,
     pages: list[PageCapture],
     common_links: set[LinkKey] | None = None,
+    writer: RenderWriter | None = None,
 ) -> None:
     navigation = navigation_data(pages, common_links)
-    write_json(out_dir / "navigation.json", navigation)
+    write_json(out_dir / "navigation.json", navigation, writer)
 
     lines = [
         "# LMS Navigation",
@@ -190,7 +205,9 @@ def write_navigation(
             path = str(item["path"])
             lines.append(f"- {markdown_link(Path(path).name, path)}")
 
-    (out_dir / "navigation.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path = out_dir / "navigation.md"
+    text = "\n".join(lines) + "\n"
+    writer.write(path, text) if writer else path.write_text(text, encoding="utf-8")
 
 
 def navigation_data(

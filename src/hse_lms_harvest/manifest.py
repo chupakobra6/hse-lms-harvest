@@ -16,6 +16,7 @@ from .render import (
     write_page_files,
     write_summary,
 )
+from .snapshot_storage import RenderWriter
 from .text import common_lines
 
 FORMAT_VERSION = 3
@@ -209,6 +210,7 @@ def render_dump(
     pages: list[PageCapture],
     *,
     migrated: bool = False,
+    writer: RenderWriter | None = None,
 ) -> None:
     repeated = common_lines(page.text_lines for page in pages)
     repeated_links = common_link_keys(pages)
@@ -218,7 +220,7 @@ def render_dump(
         ]
         if not page_capture.content_fingerprint:
             page_capture.content_fingerprint = page_content_fingerprint(page_capture)
-        write_page_files(out_dir, page_capture, repeated_links)
+        write_page_files(out_dir, page_capture, repeated_links, writer)
 
     manifest_update = {
         "format_version": FORMAT_VERSION,
@@ -232,8 +234,8 @@ def render_dump(
         manifest_update["migrated_at"] = datetime.now().isoformat(timespec="seconds")
     manifest.update(manifest_update)
     write_manifest(out_dir / "manifest.json", manifest)
-    write_summary(out_dir, pages, repeated, repeated_links)
-    write_navigation(out_dir, pages, repeated_links)
+    write_summary(out_dir, pages, repeated, repeated_links, writer)
+    write_navigation(out_dir, pages, repeated_links, writer)
 
 
 def write_manifest(path: Path, manifest: dict[str, Any]) -> None:
