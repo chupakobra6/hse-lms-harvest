@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
@@ -22,7 +23,7 @@ from .classify import (
 from .debug import DiagnosticRecorder, RunLogger, safe_error, safe_url
 from .file_cache import FileCache, FileMetadata, metadata_from_headers
 from .model import Link, PageCapture
-from .privacy import strip_fragment
+from .privacy import has_sensitive_query, strip_fragment
 from .sizes import format_bytes
 from .text import stable_slug
 
@@ -45,6 +46,59 @@ CONTENT_TYPE_EXTENSIONS = {
     "text/markdown": ".md",
     "text/plain": ".txt",
 }
+
+
+class MoodleResourceLinks(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.resource_view = False
+        self.workaround_depth = 0
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        if tag == "body":
+            self.resource_view = attributes.get("id") == "page-mod-resource-view"
+        if not self.resource_view:
+            return
+        if tag == "div" and (
+            self.workaround_depth or "resourceworkaround" in (attributes.get("class") or "").split()
+        ):
+            self.workaround_depth += 1
+        if (
+            tag == "a"
+            and self.workaround_depth
+            and "hidden" not in attributes
+            and (href := attributes.get("href"))
+        ):
+            self.links.append(href)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "div" and self.workaround_depth:
+            self.workaround_depth -= 1
+        if tag == "body":
+            self.resource_view = False
+
+
+def moodle_resource_file_url(page_url: str, body: str) -> str | None:
+    parser = MoodleResourceLinks()
+    parser.feed(body)
+    origin = urlparse(page_url)
+    files = set()
+    for href in parser.links:
+        try:
+            url = strip_fragment(urljoin(page_url, href))
+            parsed = urlparse(url)
+        except ValueError:
+            continue
+        if (
+            (parsed.scheme, parsed.netloc) == (origin.scheme, origin.netloc)
+            and is_moodle_fileserver_url(url)
+            and "/mod_resource/content/" in unquote(parsed.path)
+            and not has_sensitive_query(url)
+        ):
+            files.add(url)
+    return next(iter(files)) if len(files) == 1 else None
 
 
 def page_download_links(page: PageCapture, *, assignments_only: bool) -> list[Link]:
@@ -138,6 +192,7 @@ async def download_files(
                 trust_file_cache,
                 file_cache,
                 diagnostics,
+                skip_lms_file_server=skip_lms_file_server,
             )
 
     results = await asyncio.gather(*(run_candidate(link, target) for link, target in candidates))
@@ -158,6 +213,8 @@ async def download_one_file(
     trust_file_cache: bool,
     file_cache: FileCache | None,
     diagnostics: DiagnosticRecorder,
+    *,
+    skip_lms_file_server: bool = False,
 ) -> str:
     try:
         if trust_file_cache and file_cache is not None:
@@ -227,6 +284,19 @@ async def download_one_file(
                 )
             # The local blob vanished after validation: acquire its body without a condition.
             response = await context.request.get(link.url, timeout=max(1, file_download_timeout_ms))
+        if (
+            response.ok
+            and response.url == link.url
+            and urlparse(link.url).path == "/mod/resource/view.php"
+            and response.headers.get("content-type", "").lower().startswith("text/html")
+        ):
+            file_url = moodle_resource_file_url(link.url, await response.text())
+            if file_url is not None:
+                if skip_lms_file_server:
+                    return f"SKIP lms-file-server: {safe_url(link.url)}"
+                response = await context.request.get(
+                    file_url, timeout=max(1, file_download_timeout_ms), max_redirects=0
+                )
         if not response.ok:
             message = f"Download returned HTTP {response.status}"
             logger.log(f"{message}: {safe_url(link.url)}")
