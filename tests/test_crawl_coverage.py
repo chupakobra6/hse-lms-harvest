@@ -104,18 +104,23 @@ def harvest(tmp_path, source, *extra):
     return exit_code, path, json.loads(path.read_text())
 
 
+@pytest.mark.parametrize("assignments_only", [False, True])
 def test_course_crawl_reaches_nested_assignment_without_following_forum_section(
-    tmp_path, course_source
+    tmp_path, course_source, assignments_only
 ):
     source = course_source
     source.pages = {
         "/course/view.php?id=1": (
             '<a href="/course/section.php?id=10">Part 1</a>'
+            '<a href="/course/section.php?id=90&amp;additional=">Not an exact section URL</a>'
             '<a href="/mod/forum/view.php?id=3">Announcements</a>'
             '<a href="/mod/page/view.php?id=99">Lecture</a>'
         ),
         "/course/section.php?id=10": '<a href="/course/section.php?id=11">Work</a>',
-        "/course/section.php?id=11": '<a href="/mod/assign/view.php?id=7">Assignment</a>',
+        "/course/section.php?id=11": (
+            '<a href="/mod/assign/view.php?id=7">Assignment</a>'
+            '<a href="/mod/wiki/edit.php?pageid=8">Edit page</a>'
+        ),
         "/mod/assign/view.php?id=7": (
             "<p>Срок сдачи: 22 декабря</p>"
             '<a href="/mod/assign/view.php?id=7&amp;action=editsubmission">Добавить ответ на задание</a>'
@@ -123,8 +128,9 @@ def test_course_crawl_reaches_nested_assignment_without_following_forum_section(
         "/mod/forum/view.php?id=3": '<a href="/course/section.php?id=999">Other course</a>',
     }
 
-    args = args_for(tmp_path, source, "--assignments-only")
-    args.visit_action_pages = True
+    args = args_for(tmp_path, source, *("--assignments-only",) if assignments_only else ())
+    if assignments_only:
+        args.visit_action_pages = True
     assert asyncio.run(run_harvest(args)) == 0
     manifest = json.loads(latest_manifest_path(tmp_path / "dumps").read_text())
 
@@ -132,9 +138,11 @@ def test_course_crawl_reaches_nested_assignment_without_following_forum_section(
     assignment = next(page for page in manifest["pages"] if page["url"].endswith("id=7"))
     assert "Срок сдачи: 22 декабря" in assignment["text_lines"]
     assert source.counts["GET", "/mod/assign/view.php?id=7&action=editsubmission"] == 0
-    assert source.counts["GET", "/mod/page/view.php?id=99"] == 0
+    assert source.counts["GET", "/mod/page/view.php?id=99"] == (0 if assignments_only else 1)
     assert source.url + "/mod/assign/view.php?id=7" in manifest["coverage"]["confirmed_urls"]
     assert source.counts["GET", "/course/section.php?id=999"] == 0
+    assert source.counts["GET", "/course/section.php?id=90&additional="] == 0
+    assert source.counts["GET", "/mod/wiki/edit.php?pageid=8"] == 0
 
 
 @pytest.mark.parametrize(
@@ -143,7 +151,7 @@ def test_course_crawl_reaches_nested_assignment_without_following_forum_section(
 def test_exact_course_gradebook_discovers_only_visible_assessments(tmp_path, monkeypatch, mode):
     origin = "https://edu.hse.ru"
     report = origin + "/grade/report/user/index.php?id=1"
-    exam = origin + "/mod/quiz/view.php?id=2412468"
+    exam = origin + "/mod/quiz/view.php?id=72"
     responses = {
         origin + "/course/view.php?id=1": (
             "<h1>Course outline has no exam</h1>"
@@ -155,10 +163,10 @@ def test_exact_course_gradebook_discovers_only_visible_assessments(tmp_path, mon
         f'<tr><th><a href="{exam}">Final exam</a></th><td>9/10</td></tr>'
         "<tr><td><a hidden href='/mod/quiz/view.php?id=99'>Hidden assessment</a>"
         "<a href='/mod/assign/view.php?id=3&amp;action=editsubmission'>Edit submission</a>"
-        "<a href='/mod/quiz/review.php?id=2412468'>Review attempt</a>"
+        "<a href='/mod/quiz/review.php?id=72'>Review attempt</a>"
         "<a href='https://other.invalid/mod/quiz/view.php?id=4'>Other site</a></td></tr>"
         "</table><a href='/mod/quiz/view.php?id=5'>Outside the grade table</a></main>",
-        exam: "<p>Opens 29 December 00:00</p><p>Closes 29 December 23:59</p>",
+        exam: "<p>Opens 2 April 00:00</p><p>Closes 2 April 23:59</p>",
     }
     if mode == "missing-table":
         responses[report] = "<main id='region-main'><p>Access denied</p></main>"
@@ -204,7 +212,7 @@ def test_exact_course_gradebook_discovers_only_visible_assessments(tmp_path, mon
         personal_table = manifest["pages"][1]
         assert personal_table["text_lines"][0] == "Final exam | 9/10"
         assert [link["url"] for link in personal_table["links"]] == [exam]
-        assert "Closes 29 December 23:59" in manifest["pages"][2]["text_lines"]
+        assert "Closes 2 April 23:59" in manifest["pages"][2]["text_lines"]
     assert requested == expected
     if mode in {"header-only", "missing-table"}:
         assert code == 1

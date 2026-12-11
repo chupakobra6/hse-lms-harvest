@@ -608,8 +608,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
                         if args.catalog_year or url_key == tests_tab:
                             continue
                         if (
-                            args.assignments_only
-                            and not from_course_outline
+                            not from_course_outline
                             and urlparse(link.url).path == "/course/section.php"
                         ):
                             continue

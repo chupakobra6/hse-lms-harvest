@@ -121,6 +121,7 @@ IGNORED_CAPTURE_PATHS = {
     "/mod/glossary/showentry.php",
     "/mod/h5pactivity/report.php",
     "/mod/quiz/review.php",
+    "/mod/wiki/edit.php",
 }
 
 

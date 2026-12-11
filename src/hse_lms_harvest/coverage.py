@@ -5,7 +5,7 @@ import argparse
 from .model import PageCapture
 from .privacy import redact_url, strip_fragment
 
-CAPTURE_VERSION = 6
+CAPTURE_VERSION = 7
 COVERAGE_VERSION = 1
 
 

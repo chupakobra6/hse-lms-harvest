@@ -53,11 +53,6 @@ STATE_CHANGING_PATHS = {
     "/mod/forum/unsubscribe.php",
 }
 GLOSSARY_FILTER_QUERY_KEYS = {"hook", "mode", "sortkey", "sortorder"}
-NOISY_DETAIL_PATHS = {
-    "/mod/glossary/showentry.php",
-    "/mod/h5pactivity/report.php",
-    "/mod/quiz/review.php",
-}
 NETWORK_DISCONNECT_MARKERS = (
     "net::ERR_INTERNET_DISCONNECTED",
     "net::ERR_NETWORK_CHANGED",
@@ -650,7 +645,7 @@ def should_queue_link(link: Link, start_url: str, args: argparse.Namespace) -> b
     query = parse_qs(parsed.query)
     if parsed.path in STATE_CHANGING_PATHS:
         return False
-    if parsed.path in NOISY_DETAIL_PATHS:
+    if is_ignored_capture_url(link.url):
         return False
     if parsed.path == "/mod/glossary/view.php" and GLOSSARY_FILTER_QUERY_KEYS.intersection(query):
         return False
@@ -688,15 +683,9 @@ def should_queue_link(link: Link, start_url: str, args: argparse.Namespace) -> b
             ):
                 return False
         return link.kind == "page" and looks_like_course_link(link.url, start_url)
+    if parsed.path == "/course/section.php":
+        return link.kind == "page" and re.fullmatch(r"id=[0-9]+", parsed.query) is not None
     if getattr(args, "assignments_only", False):
-        if parsed.path == "/course/section.php":
-            section_ids = query.get("id", [])
-            return (
-                link.kind == "page"
-                and len(query) == len(section_ids) == 1
-                and section_ids[0].isascii()
-                and section_ids[0].isdigit()
-            )
         if parsed.path == "/mod/assign/view.php" and any(
             action != "view" for action in query.get("action", [])
         ):
