@@ -73,6 +73,21 @@ def test_netology_rejects_parallel_assignment_navigation() -> None:
         asyncio.run(run_harvest(args))
 
 
+def test_gradebook_rejects_title_only_without_an_exact_course_url() -> None:
+    args = build_parser().parse_args(
+        [
+            "harvest",
+            "--url",
+            "https://edu.hse.ru/my/courses.php",
+            "--course-title",
+            "Example course",
+            "--course-gradebook",
+        ]
+    )
+    with pytest.raises(ValueError, match="requires a direct HSE course URL"):
+        asyncio.run(run_harvest(args))
+
+
 def test_harvest_debug_defaults_keep_error_bundles_compact() -> None:
     parser = build_parser()
 

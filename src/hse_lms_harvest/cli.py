@@ -43,6 +43,7 @@ from .debug import (
 )
 from .downloads import block_heavy_page_resource
 from .file_cache import FileCache
+from .gradebook import course_gradebook_url
 from .manifest import (
     FORMAT_VERSION,
     latest_manifest_path,
@@ -53,7 +54,7 @@ from .manifest import (
     write_manifest,
 )
 from .model import PageCapture
-from .netology import course_page_visible, is_netology_url
+from .netology import course_page_visible, is_netology_url, practice_tests_url
 from .page_cache import load_page_reuse_index, maybe_reuse_page
 from .privacy import redact_url, strip_fragment
 from .snapshot_storage import RenderWriter
@@ -70,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "harvest":
             return asyncio.run(run_harvest(args))
         elif args.command == "club404-export":
+            if not args.catalog and not args.subjects:
+                parser.error("club404-export requires --catalog or --subject")
             result = asyncio.run(
                 export_club404(
                     args.profile,
@@ -77,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.out,
                     headless=args.headless,
                     env_file=args.env_file,
+                    catalog=args.catalog,
                 )
             )
             print(
@@ -294,6 +298,11 @@ async def page_looks_logged_in(page: Page, start_url: str) -> bool:
 
 
 async def run_harvest(args: argparse.Namespace) -> int:
+    gradebook = course_gradebook_url(args.url) if args.course_gradebook else None
+    if args.course_gradebook and (not gradebook or args.course_title):
+        raise ValueError(
+            "--course-gradebook requires a direct HSE course URL without --course-title"
+        )
     if args.catalog_year:
         catalog_year(args.catalog_year)
         if args.course_title:
@@ -486,8 +495,14 @@ async def run_harvest(args: argparse.Namespace) -> int:
         live_refresh_urls = (
             {strip_fragment(resolved_start_url)} if args.refresh_start_page else set()
         )
+        if gradebook:
+            live_refresh_urls.add(gradebook)
         queue.append(resolved_start_url)
         queued.add(strip_fragment(resolved_start_url))
+        tests_tab = practice_tests_url(resolved_start_url) if args.assignments_only else None
+        if tests_tab:
+            queue.append(tests_tab)
+            queued.add(tests_tab)
         new_page_count = 0
         checkpoint()
 
@@ -582,12 +597,15 @@ async def run_harvest(args: argparse.Namespace) -> int:
                     reused_page_count += int(reused)
                     pages.append(capture)
                     pending.remove(url_key)
+                    if gradebook and url_key == resolved_start_url and not capture.errors:
+                        queue.append(gradebook)
+                        queued.add(gradebook)
                     from_course_outline = urlparse(capture.final_url).path in {
                         "/course/view.php",
                         "/course/section.php",
                     }
                     for link in capture.links:
-                        if args.catalog_year:
+                        if args.catalog_year or url_key == tests_tab:
                             continue
                         if (
                             args.assignments_only
@@ -600,7 +618,9 @@ async def run_harvest(args: argparse.Namespace) -> int:
                             continue
                         if link_key in visited or link_key in queued:
                             continue
-                        if should_queue_link(link, resolved_start_url, args):
+                        if url_key == gradebook or should_queue_link(
+                            link, resolved_start_url, args
+                        ):
                             queue.append(link.url)
                             queued.add(link_key)
                     checkpoint()

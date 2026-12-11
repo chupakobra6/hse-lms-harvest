@@ -11,6 +11,7 @@ from hse_lms_harvest.netology import (
     is_expected_final_page,
     is_netology_url,
     open_assignment_for_reading,
+    practice_tests_url,
     prepare_page,
 )
 
@@ -40,9 +41,13 @@ class FakeMarkdown:
 
 
 class FakePage:
-    def __init__(self, present: bool) -> None:
+    def __init__(self, present: bool, title: str = "Задание: работа") -> None:
         self.button = FakeButton(present)
         self.markdown = FakeMarkdown()
+        self.page_title = title
+
+    async def title(self) -> str:
+        return self.page_title
 
     def get_by_role(self, role: str, *, name: str, exact: bool) -> FakeButton:
         assert (role, name, exact) == ("button", "Приступить к заданию", True)
@@ -65,6 +70,12 @@ def test_netology_module_traversal_never_leaves_selected_module() -> None:
     assert not is_course_page(TASK.replace("abcos-3", "ks-3"), START)
     assert not is_course_page("https://netology.ru/profile/9953343", START)
     assert not is_course_page(TASK + "?next=other", START)
+    catalog = "https://netology.ru/profile/program/bhebfs-25/schedule/all"
+    assert not is_course_page(START, catalog)
+    assert not is_course_page(catalog, START)
+    test_tab = practice_tests_url(START)
+    assert test_tab and is_course_page(test_tab, START)
+    assert practice_tests_url(catalog) is None
 
 
 def test_netology_final_page_stays_in_requested_module_and_view() -> None:
@@ -91,6 +102,9 @@ def test_starting_assignment_is_explicit_and_never_submits() -> None:
     started = FakePage(False)
     assert not asyncio.run(open_assignment_for_reading(started, TASK))
     assert not started.button.clicked
+    quiz = FakePage(True, title="Тест: итоговый")
+    assert not asyncio.run(open_assignment_for_reading(quiz, TASK))
+    assert not quiz.button.clicked
 
 
 def test_practice_readiness_accepts_loaded_empty_state_but_not_loading() -> None:
@@ -119,6 +133,26 @@ def test_practice_readiness_accepts_loaded_empty_state_but_not_loading() -> None
                 await prepare_page(ShortTimeoutPage(url.replace("abcos-3", "ks-3")), url)
             with pytest.raises(PlaywrightError, match="unexpected page"):
                 await prepare_page(ShortTimeoutPage("https://netology.ru/login"), url)
+            tests_url = practice_tests_url(START)
+            assert tests_url is not None
+            await page.set_content(
+                "<title>Практика test</title><main>На данном курсе нет тестов</main>"
+            )
+            await prepare_page(ShortTimeoutPage(tests_url), tests_url)
+            await page.set_content(
+                "<title>Практика test</title><main>Ошибка: вкладка недоступна</main>"
+            )
+            with pytest.raises(PlaywrightTimeoutError):
+                await prepare_page(ShortTimeoutPage(tests_url), tests_url)
+            await page.route(
+                tests_url,
+                lambda route: route.fulfill(
+                    content_type="text/html; charset=utf-8",
+                    body=f'<title>Практика test</title><a href="{TASK}">Итоговый тест</a>',
+                ),
+            )
+            await page.goto(tests_url)
+            await prepare_page(ShortTimeoutPage(tests_url), tests_url)
             await browser.close()
 
     asyncio.run(check())

@@ -4,11 +4,38 @@ import pytest
 from playwright.async_api import async_playwright
 
 from hse_lms_harvest.club404 import (
+    catalog_subjects,
     read_item,
     strip_relative_badges,
     subject_links,
     validate_item_url,
 )
+
+
+def test_catalog_discovers_subjects_and_rejects_missing_cards() -> None:
+    async def exercise() -> None:
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(channel="chrome", headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content(
+                    '<aside><a href="/course/2/subjects/systems">Системы</a>'
+                    '<a href="/course/2/subjects/systems">Системы в другом модуле</a>'
+                    '<a href="/course/2/subjects/minor">Майнор</a>'
+                    '<a href="/course/3/subjects/other">Другой курс</a></aside>'
+                    "<main><p>1 предмет · 4 модуля · 1 майнор</p>"
+                    '<a href="/course/2/subjects/unlisted">Ссылка вне каталога</a></main>'
+                )
+                assert await catalog_subjects(page) == ["minor", "systems"]
+                await page.locator("main p").evaluate(
+                    "el => el.textContent = '2 предмета · 4 модуля · 1 майнор'"
+                )
+                with pytest.raises(RuntimeError, match="expected 3 subjects, found 2"):
+                    await catalog_subjects(page)
+            finally:
+                await browser.close()
+
+    asyncio.run(exercise())
 
 
 def test_rejects_item_outside_current_course() -> None:

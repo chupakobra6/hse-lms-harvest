@@ -17,6 +17,7 @@ from .coverage import capture_contract
 from .debug import DiagnosticRecorder, RunLogger, ScreenshotPolicy, safe_error, save_screenshot
 from .downloads import download_files, page_download_links
 from .file_cache import FileCache
+from .gradebook import GRADEBOOK_SNAPSHOT_SCRIPT, course_gradebook_url
 from .manifest import page_content_fingerprint, response_metadata
 from .model import Button, Link, PageCapture
 from .netology import (
@@ -252,6 +253,9 @@ async def capture_page(
         )
         return capture
 
+    is_gradebook = getattr(args, "course_gradebook", False) and url == course_gradebook_url(
+        args.url
+    )
     network_idle_timeout_ms = network_idle_timeout_for_url(url, args)
     if network_idle_timeout_ms > 0:
         try:
@@ -299,20 +303,24 @@ async def capture_page(
                 url=url,
                 exc=exc,
             )
-    await expand_read_only_controls(page, network_idle_timeout_ms, logger, diagnostics, index)
-    if args.visit_action_pages:
-        await open_submission_form_for_reading(
-            page, logger, network_idle_timeout_ms, diagnostics, index
-        )
+    if not is_gradebook:
         await expand_read_only_controls(page, network_idle_timeout_ms, logger, diagnostics, index)
-    if args.allow_state_changes:
-        await click_completion_toggles(page, logger, diagnostics, index)
+        if args.visit_action_pages:
+            await open_submission_form_for_reading(
+                page, logger, network_idle_timeout_ms, diagnostics, index
+            )
+            await expand_read_only_controls(
+                page, network_idle_timeout_ms, logger, diagnostics, index
+            )
+        if args.allow_state_changes:
+            await click_completion_toggles(page, logger, diagnostics, index)
     await wait_for_body(page)
     await save_screenshot(page, debug_dir, f"page-{index:04d}", logger, screenshots, kind="page")
     phases["readiness_ms"] = round((time.monotonic() - started) * 1000) - phases["navigation_ms"]
 
     try:
-        data = await page.evaluate(PAGE_SNAPSHOT_SCRIPT)
+        script = GRADEBOOK_SNAPSHOT_SCRIPT if is_gradebook else PAGE_SNAPSHOT_SCRIPT
+        data = await page.evaluate(script)
     except PlaywrightError as exc:
         capture.errors.append(f"snapshot: {safe_error(exc)}")
         logger.log(f"snapshot warning for {redact_url(url)}: {safe_error(exc)}")
@@ -323,6 +331,17 @@ async def capture_page(
             page_index=index,
             url=url,
             exc=exc,
+        )
+        data = {"title": await page.title(), "heading": "", "text": "", "links": [], "buttons": []}
+
+    if is_gradebook and (strip_fragment(page.url) != url or not data or not data["text"].strip()):
+        capture.errors.append("snapshot: personal Moodle grade table did not open")
+        await diagnostics.error(
+            "moodle_gradebook_unverified",
+            "The exact course's personal grade table did not open",
+            page=page,
+            page_index=index,
+            url=url,
         )
         data = {"title": await page.title(), "heading": "", "text": "", "links": [], "buttons": []}
 
@@ -356,7 +375,7 @@ async def capture_page(
     capture.content_fingerprint = page_content_fingerprint(capture)
     phases["snapshot_ms"] = round((time.monotonic() - started) * 1000) - sum(phases.values())
 
-    if args.download_files:
+    if args.download_files and not is_gradebook:
 
         async def save_files() -> list[str]:
             return await download_files(

@@ -11,7 +11,7 @@
 - `pluginfile.php` и `/webservice/pluginfile.php` — обычные Moodle file-server URL для учебных вложений. Не считай их вредными и не удаляй поддержку.
 - При `--download-files` учебные same-site вложения скачиваются, включая file-server URL. `--skip-lms-file-server` — только явный opt-out: записать ссылки, но не скачивать эти вложения.
 - Личные отправленные ответы из `assignsubmission_file/submission_files` не скачиваются и не попадают в `links`/capture text: это приватный шум, а не учебные материалы курса для агентного контекста.
-- Оценки, календарь, сообщения и вторичные LMS detail/report links (`mod/glossary/showentry.php`, `mod/quiz/review.php`, `mod/h5pactivity/report.php`) не должны попадать в `links`/capture text и crawl-очередь: вторичные страницы раздувают историю и проверки, не добавляя нужного учебного контекста.
+- По умолчанию оценки, календарь, сообщения и вторичные LMS detail/report links (`mod/glossary/showentry.php`, `mod/quiz/review.php`, `mod/h5pactivity/report.php`) не попадают в `links`/capture text и crawl-очередь. Явный `--course-gradebook` читает только видимую таблицу личного журнала точного курса, открывает указанные в ней карточки заданий и тестов, не заходит в отчёты о попытках или оценки других курсов/учащихся.
 - Аудио/видео и Moodle conference artifacts (`chat.txt`, `playback.m3u`, `audio_only*`, `zoom_*`) не скачиваются по умолчанию. Для полного медиа-архива есть `--download-media`.
 - Страницы `Добавить ответ на задание` открываются по умолчанию как read-only action/detail pages, потому что там может появляться текст задания. Отключение только через `--skip-action-pages`.
 - Никогда не нажимай `Сохранить`, `Отправить`, `Удалить`, `Редактировать ответ` и похожие state-changing controls в обычном режиме.

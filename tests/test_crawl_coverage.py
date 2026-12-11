@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hse_lms_harvest import cli
 from hse_lms_harvest.cli import build_parser, run_harvest
 from hse_lms_harvest.manifest import latest_manifest_path, render_dump_from_manifest
 
@@ -134,6 +135,83 @@ def test_course_crawl_reaches_nested_assignment_without_following_forum_section(
     assert source.counts["GET", "/mod/page/view.php?id=99"] == 0
     assert source.url + "/mod/assign/view.php?id=7" in manifest["coverage"]["confirmed_urls"]
     assert source.counts["GET", "/course/section.php?id=999"] == 0
+
+
+@pytest.mark.parametrize(
+    "mode", ["disabled", "enabled", "no-grades", "header-only", "missing-table"]
+)
+def test_exact_course_gradebook_discovers_only_visible_assessments(tmp_path, monkeypatch, mode):
+    origin = "https://edu.hse.ru"
+    report = origin + "/grade/report/user/index.php?id=1"
+    exam = origin + "/mod/quiz/view.php?id=2412468"
+    responses = {
+        origin + "/course/view.php?id=1": (
+            "<h1>Course outline has no exam</h1>"
+            f'<a href="{report}">Grades</a>'
+            '<a href="/grade/report/user/index.php?id=99">Other course grades</a>'
+        ),
+        report: "<main id='region-main'><title>Personal grades</title>"
+        "<table class='user-grade'>"
+        f'<tr><th><a href="{exam}">Final exam</a></th><td>9/10</td></tr>'
+        "<tr><td><a hidden href='/mod/quiz/view.php?id=99'>Hidden assessment</a>"
+        "<a href='/mod/assign/view.php?id=3&amp;action=editsubmission'>Edit submission</a>"
+        "<a href='/mod/quiz/review.php?id=2412468'>Review attempt</a>"
+        "<a href='https://other.invalid/mod/quiz/view.php?id=4'>Other site</a></td></tr>"
+        "</table><a href='/mod/quiz/view.php?id=5'>Outside the grade table</a></main>",
+        exam: "<p>Opens 29 December 00:00</p><p>Closes 29 December 23:59</p>",
+    }
+    if mode == "missing-table":
+        responses[report] = "<main id='region-main'><p>Access denied</p></main>"
+    elif mode == "header-only":
+        responses[report] = (
+            "<main id='region-main'><table class='user-grade'>"
+            "<tr><th>Activity</th><th>Grade</th></tr></table></main>"
+        )
+    elif mode == "no-grades":
+        responses[report] = (
+            "<main id='region-main'><table class='user-grade'>"
+            "<tr><th>Activity</th><th>Grade</th></tr>"
+            "<tr><th>Course total</th><td>-</td></tr></table></main>"
+        )
+
+    requested = []
+    launch = cli.launch_context
+
+    async def launch_fixture(playwright, args, profile):
+        context = await launch(playwright, args, profile)
+
+        async def route_request(route):
+            url = route.request.url
+            requested.append((route.request.method, url))
+            if url in responses:
+                await route.fulfill(status=200, content_type="text/html", body=responses[url])
+            else:
+                await route.abort()
+
+        await context.route("**/*", route_request)
+        return context
+
+    monkeypatch.setattr(cli, "launch_context", launch_fixture)
+    options = ["--assignments-only", "--load-page-assets", "--page-cache", "off"]
+    if mode != "disabled":
+        options.append("--course-gradebook")
+    code, _, manifest = harvest(tmp_path, SimpleNamespace(url=origin), *options)
+    expected = [("GET", origin + "/course/view.php?id=1")]
+    if mode != "disabled":
+        expected.append(("GET", report))
+    if mode == "enabled":
+        expected.append(("GET", exam))
+        personal_table = manifest["pages"][1]
+        assert personal_table["text_lines"][0] == "Final exam | 9/10"
+        assert [link["url"] for link in personal_table["links"]] == [exam]
+        assert "Closes 29 December 23:59" in manifest["pages"][2]["text_lines"]
+    assert requested == expected
+    if mode in {"header-only", "missing-table"}:
+        assert code == 1
+        assert manifest["coverage"]["remaining_urls"] == [report]
+    else:
+        assert code == 0
+        assert manifest["coverage"]["status"] == "complete"
 
 
 @pytest.mark.parametrize("validators", [True, False])

@@ -43,7 +43,14 @@ def build_parser() -> argparse.ArgumentParser:
         "club404-export", help="Export current club404 subject tasks and materials read-only."
     )
     club404.add_argument("--profile", required=True, type=Path)
-    club404.add_argument("--subject", required=True, action="append", dest="subjects")
+    club404.add_argument("--catalog", action="store_true", help="Discover second-course subjects.")
+    club404.add_argument(
+        "--subject",
+        action="append",
+        default=[],
+        dest="subjects",
+        help="Select a subject, or include it in addition to the discovered catalog.",
+    )
     club404.add_argument("--out", required=True, type=Path)
     add_display_args(club404, headless=True)
     club404.add_argument("--env-file", type=Path, default=DEFAULT_ENV_FILE)
@@ -59,6 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--assignments-only",
         action="store_true",
         help="Follow assessments and their sections or announcements in Moodle, or schedule and practice in Netology.",
+    )
+    harvest.add_argument(
+        "--course-gradebook",
+        action="store_true",
+        help="Read the signed-in student's grade table for the exact HSE course and discover its quizzes and assignments.",
     )
     harvest.add_argument(
         "--open-netology-assignments",
