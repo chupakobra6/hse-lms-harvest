@@ -59,7 +59,7 @@ NETWORK_DISCONNECT_MARKERS = (
 )
 
 PAGE_SNAPSHOT_SCRIPT = """
-() => {
+(forumIndex = false) => {
   const isVisible = (element) => {
     const style = window.getComputedStyle(element);
     if (style.visibility === 'hidden' || style.display === 'none') return false;
@@ -72,8 +72,11 @@ PAGE_SNAPSHOT_SCRIPT = """
     clean(document.querySelector('[role="heading"]')?.innerText) ||
     clean(document.title);
   const root = document.body || document.documentElement;
+  const forumRowSelector = '#region-main [data-region="discussion-list-item"]';
 
-  const linkElements = Array.from(document.querySelectorAll('a[href]')).filter(isVisible);
+  const linkElements = Array.from(document.querySelectorAll('a[href]')).filter((link) =>
+    isVisible(link) && (!forumIndex || link.pathname !== '/mod/forum/discuss.php'
+      || link.closest(forumRowSelector)));
   const links = linkElements.map((element) => ({
     text: clean(element.innerText || element.textContent || element.getAttribute('aria-label')),
     href: element.href,
@@ -117,7 +120,8 @@ PAGE_SNAPSHOT_SCRIPT = """
       action: element.href || element.formAction || '',
     }));
 
-  return {title: document.title, heading, text: chunks.concat(iconLinks).join('\\n'), links, buttons};
+  const forumRows = forumIndex ? [...document.querySelectorAll(forumRowSelector)].filter(isVisible).length : 0;
+  return {title: document.title, heading, text: chunks.concat(iconLinks).join('\\n'), links, buttons, forumRows};
 }
 """
 
@@ -133,6 +137,11 @@ SECTION_RESTRICTION_LABELS = {
     "Not available",
     "Доступно с",
     "Available from",
+}
+EMPTY_FORUM_LABELS = {
+    "There are no discussion topics yet in this forum.",
+    "В этом форуме пока нет тем для обсуждения.",
+    "На этом форуме пока нет тем для обсуждения.",
 }
 
 EXPAND_SCRIPT = """
@@ -259,6 +268,7 @@ async def capture_page(
     is_gradebook = getattr(args, "course_gradebook", False) and url == course_gradebook_url(
         args.url
     )
+    is_forum_index = url == args.url and urlparse(url).path == "/mod/forum/view.php"
     network_idle_timeout_ms = network_idle_timeout_for_url(url, args)
     if network_idle_timeout_ms > 0:
         try:
@@ -322,8 +332,10 @@ async def capture_page(
     phases["readiness_ms"] = round((time.monotonic() - started) * 1000) - phases["navigation_ms"]
 
     try:
-        script = GRADEBOOK_SNAPSHOT_SCRIPT if is_gradebook else PAGE_SNAPSHOT_SCRIPT
-        data = await page.evaluate(script)
+        if is_gradebook:
+            data = await page.evaluate(GRADEBOOK_SNAPSHOT_SCRIPT)
+        else:
+            data = await page.evaluate(PAGE_SNAPSHOT_SCRIPT, is_forum_index)
     except PlaywrightError as exc:
         capture.errors.append(f"snapshot: {safe_error(exc)}")
         logger.log(f"snapshot warning for {redact_url(url)}: {safe_error(exc)}")
@@ -375,6 +387,22 @@ async def capture_page(
     capture.text_lines = split_visible_text(linked_text)
     capture.links = build_links(raw_links, final_url)
     capture.buttons = build_buttons(data.get("buttons") or [])
+    if is_forum_index:
+        discussion_count = sum(should_queue_link(link, url, args) for link in capture.links)
+        rows = data.get("forumRows", 0)
+        forum_ready = discussion_count == rows and (
+            rows > 0 or bool(EMPTY_FORUM_LABELS.intersection(capture.text_lines))
+        )
+        if strip_fragment(final_url) != url or not forum_ready:
+            capture.errors.append("snapshot: Moodle forum list did not finish loading")
+            await diagnostics.error(
+                "moodle_forum_unverified",
+                "The exact forum did not show all visible discussion rows or an explicit empty state",
+                page=page,
+                page_index=index,
+                url=url,
+                details={"visible_rows": rows, "discussion_links": discussion_count},
+            )
     capture.content_fingerprint = page_content_fingerprint(capture)
     phases["snapshot_ms"] = round((time.monotonic() - started) * 1000) - sum(phases.values())
 
@@ -676,6 +704,13 @@ def should_queue_link(link: Link, start_url: str, args: argparse.Namespace) -> b
     if parsed.path == "/mod/glossary/view.php" and GLOSSARY_FILTER_QUERY_KEYS.intersection(query):
         return False
 
+    start = urlparse(start_url)
+    if start.path == "/mod/forum/view.php":
+        return (
+            parsed.netloc == start.netloc
+            and parsed.path == "/mod/forum/discuss.php"
+            and re.fullmatch(r"d=[0-9]+", parsed.query) is not None
+        )
     if args.course_title and urlparse(link.url).path == "/my/courses.php":
         return False
     if link.kind == "unsafe":
@@ -685,7 +720,6 @@ def should_queue_link(link: Link, start_url: str, args: argparse.Namespace) -> b
     if link.kind == "action" and not args.visit_action_pages:
         return False
 
-    start = urlparse(start_url)
     if start.path == "/course/view.php":
         if parsed.path == "/my/courses.php":
             return False
@@ -695,13 +729,6 @@ def should_queue_link(link: Link, start_url: str, args: argparse.Namespace) -> b
             if start_id != link_id:
                 return False
 
-    if start.path == "/mod/forum/view.php":
-        return (
-            parsed.netloc == start.netloc
-            and link.kind == "page"
-            and parsed.path == "/mod/forum/discuss.php"
-            and re.fullmatch(r"d=[0-9]+", parsed.query) is not None
-        )
     if parsed.netloc != start.netloc:
         return args.include_external and link.kind == "page"
     if is_netology_url(start_url):

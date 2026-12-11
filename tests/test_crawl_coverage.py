@@ -148,24 +148,37 @@ def test_course_crawl_reaches_nested_assignment_without_following_forum_section(
     assert source.counts["GET", "/mod/wiki/edit.php?pageid=8"] == 0
 
 
-def test_direct_moodle_forum_only_follows_discussions_listed_on_its_index(tmp_path, course_source):
+@pytest.mark.parametrize("mode", ["visible-list", "explicitly-empty", "unloaded-shell"])
+def test_direct_moodle_forum_confirms_the_index_and_its_listed_discussions(
+    tmp_path, course_source, mode
+):
     source = course_source
+    index = "/mod/forum/view.php?id=1"
+    discussion = "/mod/forum/discuss.php?d=2"
     source.pages = {
-        "/mod/forum/view.php?id=1": (
-            '<a href="/mod/forum/discuss.php?d=2">Announcement</a>'
+        index: (
+            "<main id='region-main'><table><tr data-region='discussion-list-item'><td>"
+            f'<a href="{discussion}">Announcement</a>'
+            "</td></tr></table>"
+            '<a href="/mod/forum/discuss.php?d=5">Unrelated link outside the list</a></main>'
             '<a href="/mod/forum/view.php?id=1&amp;page=1">Older page</a>'
             '<a href="/mod/forum/view.php?id=3">Another forum</a>'
             '<a href="/course/view.php?id=99">Parent course</a>'
         ),
-        "/mod/forum/discuss.php?d=2": (
+        discussion: (
             "<h1>Deadline announcement</h1>"
             '<a href="/mod/forum/discuss.php?d=4">Cross-link to another thread</a>'
         ),
     }
+    if mode == "explicitly-empty":
+        source.pages[index] = "<p>There are no discussion topics yet in this forum.</p>"
+    elif mode == "unloaded-shell":
+        source.pages[index] = "<main id='region-main'><p>Loading</p></main>"
     args = args_for(tmp_path, source)
-    args.url = source.url + "/mod/forum/view.php?id=1"
-    assert asyncio.run(run_harvest(args)) == 0
-    assert {path for method, path in source.counts if method == "GET"} == set(source.pages)
+    args.url = source.url + index
+    assert asyncio.run(run_harvest(args)) == (1 if mode == "unloaded-shell" else 0)
+    expected = {index, discussion} if mode == "visible-list" else {index}
+    assert {path for method, path in source.counts if method == "GET"} == expected
 
 
 @pytest.mark.parametrize(
