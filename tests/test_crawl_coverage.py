@@ -113,6 +113,8 @@ def test_course_crawl_reaches_nested_assignment_without_following_forum_section(
         "/course/view.php?id=1": (
             '<a href="/course/section.php?id=10">Part 1</a>'
             '<a href="/course/section.php?id=90&amp;additional=">Not an exact section URL</a>'
+            '<a href="/course/section.php?id=91">Архив</a><p>Не доступен</p>'
+            '<a href="/course/view.php?id=1">Перейти в секцию Архив</a>'
             '<a href="/mod/forum/view.php?id=3">Announcements</a>'
             '<a href="/mod/page/view.php?id=99">Lecture</a>'
         ),
@@ -142,7 +144,28 @@ def test_course_crawl_reaches_nested_assignment_without_following_forum_section(
     assert source.url + "/mod/assign/view.php?id=7" in manifest["coverage"]["confirmed_urls"]
     assert source.counts["GET", "/course/section.php?id=999"] == 0
     assert source.counts["GET", "/course/section.php?id=90&additional="] == 0
+    assert source.counts["GET", "/course/section.php?id=91"] == 0
     assert source.counts["GET", "/mod/wiki/edit.php?pageid=8"] == 0
+
+
+def test_direct_moodle_forum_only_follows_discussions_listed_on_its_index(tmp_path, course_source):
+    source = course_source
+    source.pages = {
+        "/mod/forum/view.php?id=1": (
+            '<a href="/mod/forum/discuss.php?d=2">Announcement</a>'
+            '<a href="/mod/forum/view.php?id=1&amp;page=1">Older page</a>'
+            '<a href="/mod/forum/view.php?id=3">Another forum</a>'
+            '<a href="/course/view.php?id=99">Parent course</a>'
+        ),
+        "/mod/forum/discuss.php?d=2": (
+            "<h1>Deadline announcement</h1>"
+            '<a href="/mod/forum/discuss.php?d=4">Cross-link to another thread</a>'
+        ),
+    }
+    args = args_for(tmp_path, source)
+    args.url = source.url + "/mod/forum/view.php?id=1"
+    assert asyncio.run(run_harvest(args)) == 0
+    assert {path for method, path in source.counts if method == "GET"} == set(source.pages)
 
 
 @pytest.mark.parametrize(

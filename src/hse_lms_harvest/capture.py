@@ -126,6 +126,14 @@ INLINE_LINK_RANGE_RE = re.compile(
     flags=re.DOTALL,
 )
 INLINE_LINK_TOKEN_RE = re.compile(r"⟦HSE_LMS_LINK_(?P<index>\d+)⟧")
+SECTION_LINK_LINE_RE = re.compile(r"^\[.*\]\((https?://[^\s)]+/course/section\.php\?id=[0-9]+)\)$")
+SECTION_RESTRICTION_LABELS = {
+    "Не доступен",
+    "Недоступен",
+    "Not available",
+    "Доступно с",
+    "Available from",
+}
 
 EXPAND_SCRIPT = """
 (texts) => {
@@ -635,6 +643,24 @@ def build_buttons(raw_buttons: list[dict[str, Any]]) -> list[Button]:
     return result
 
 
+def unavailable_moodle_sections(page: PageCapture) -> set[str]:
+    unavailable = set()
+    for index, line in enumerate(page.text_lines):
+        link = SECTION_LINK_LINE_RE.fullmatch(line)
+        if not link:
+            continue
+        nearby = page.text_lines[index + 1 : index + 3]
+        # A visible restriction plus the navigation button pointing away from
+        # the section identifies Moodle's disabled outline entry, not a failed GET.
+        if any(line in SECTION_RESTRICTION_LABELS for line in nearby) and any(
+            line.startswith(("[Перейти в секцию ", "[Go to section "))
+            and not line.endswith(f"({link[1]})")
+            for line in nearby
+        ):
+            unavailable.add(link[1])
+    return unavailable
+
+
 def should_queue_link(link: Link, start_url: str, args: argparse.Namespace) -> bool:
     if "[REDACTED]" in link.url:
         return False
@@ -669,6 +695,13 @@ def should_queue_link(link: Link, start_url: str, args: argparse.Namespace) -> b
             if start_id != link_id:
                 return False
 
+    if start.path == "/mod/forum/view.php":
+        return (
+            parsed.netloc == start.netloc
+            and link.kind == "page"
+            and parsed.path == "/mod/forum/discuss.php"
+            and re.fullmatch(r"d=[0-9]+", parsed.query) is not None
+        )
     if parsed.netloc != start.netloc:
         return args.include_external and link.kind == "page"
     if is_netology_url(start_url):

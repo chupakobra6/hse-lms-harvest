@@ -17,7 +17,12 @@ from playwright.async_api import BrowserContext, Page, async_playwright
 from playwright.async_api import Error as PlaywrightError
 
 from .auth import auto_login
-from .capture import capture_has_network_disconnect, capture_page, should_queue_link
+from .capture import (
+    capture_has_network_disconnect,
+    capture_page,
+    should_queue_link,
+    unavailable_moodle_sections,
+)
 from .catalog import catalog_year, course_id, filter_catalog
 from .cleanup import run_cleanup
 from .cli_args import build_parser
@@ -468,6 +473,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
         resolved_start_url = await resolve_course_url(
             page, args.url, args.course_title, debug_dir, logger, screenshots, diagnostics
         )
+        direct_forum = urlparse(resolved_start_url).path == "/mod/forum/view.php"
         resume_confirmed: set[str] = set()
         resume_order: dict[str, int] = {}
         if args.resume_dump or args.resume_latest:
@@ -604,8 +610,15 @@ async def run_harvest(args: argparse.Namespace) -> int:
                         "/course/view.php",
                         "/course/section.php",
                     }
+                    unavailable_sections = (
+                        unavailable_moodle_sections(capture) if from_course_outline else set()
+                    )
                     for link in capture.links:
-                        if args.catalog_year or url_key == tests_tab:
+                        if (
+                            args.catalog_year
+                            or url_key == tests_tab
+                            or (direct_forum and url_key != resolved_start_url)
+                        ):
                             continue
                         if (
                             not from_course_outline
@@ -613,6 +626,8 @@ async def run_harvest(args: argparse.Namespace) -> int:
                         ):
                             continue
                         link_key = strip_fragment(link.url)
+                        if link_key in unavailable_sections:
+                            continue
                         if link_key == strip_fragment(capture.final_url):
                             continue
                         if link_key in visited or link_key in queued:
