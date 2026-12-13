@@ -308,6 +308,10 @@ async def run_harvest(args: argparse.Namespace) -> int:
         raise ValueError(
             "--course-gradebook requires a direct HSE course URL without --course-title"
         )
+    if args.forum_year is not None:
+        catalog_year(args.forum_year)
+        if args.course_title or urlparse(args.url).path != "/mod/forum/view.php":
+            raise ValueError("--forum-year requires a direct Moodle forum URL")
     if args.catalog_year:
         catalog_year(args.catalog_year)
         if args.course_title:

@@ -59,6 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_browser_args(harvest, headless=True)
     harvest.add_argument("--url", required=True, help="Course or assignment URL to start from.")
     harvest.add_argument(
+        "--forum-year",
+        help="Skip discussions last active before the academic year (YYYY/YYYY, Moscow time).",
+    )
+    harvest.add_argument(
         "--catalog-year",
         help="Keep current and unknown-year catalog cards; remove older academic years (YYYY/YYYY).",
     )

@@ -59,7 +59,7 @@ NETWORK_DISCONNECT_MARKERS = (
 )
 
 PAGE_SNAPSHOT_SCRIPT = """
-(forumIndex = false) => {
+([forumIndex, startYear]) => {
   const isVisible = (element) => {
     const style = window.getComputedStyle(element);
     if (style.visibility === 'hidden' || style.display === 'none') return false;
@@ -74,8 +74,30 @@ PAGE_SNAPSHOT_SCRIPT = """
   const root = document.body || document.documentElement;
   const forumRowSelector = '#region-main [data-region="discussion-list-item"]';
 
+  const rows = forumIndex ? [...document.querySelectorAll(forumRowSelector)].filter(isVisible) : [];
+  const archived = new Set();
+  if (forumIndex && startYear) {
+    const cutoff = Date.parse(startYear + '-09-01T00:00:00+03:00') / 1000;
+    for (const row of rows) {
+      const topics = [...row.querySelectorAll('a[href]')]
+        .filter(a => a.pathname === '/mod/forum/discuss.php' && isVisible(a));
+      const ids = new Set(topics.map(a => new URL(a.href).searchParams.get('d')));
+      const [id] = ids;
+      if (ids.size !== 1 || !/^[0-9]+$/.test(id)) continue;
+      if (!topics.some(a => a.origin === location.origin && a.search === '?d=' + id)) continue;
+      const timestamp = kind => {
+        const times = row.querySelectorAll('time#time-' + kind + '-' + id);
+        const value = times.length === 1 && times[0].dataset.timestamp;
+        return /^[1-9][0-9]{9}$/.test(value) ? Number(value) : NaN;
+      };
+      const created = timestamp('created');
+      const modified = timestamp('modified');
+      if (created <= modified && modified < cutoff) archived.add(row);
+    }
+  }
+  const inScope = element => !archived.size || !archived.has(element.closest(forumRowSelector));
   const linkElements = Array.from(document.querySelectorAll('a[href]')).filter((link) =>
-    isVisible(link) && (!forumIndex || link.pathname !== '/mod/forum/discuss.php'
+    isVisible(link) && inScope(link) && (!forumIndex || link.pathname !== '/mod/forum/discuss.php'
       || link.closest(forumRowSelector)));
   const links = linkElements.map((element) => ({
     text: clean(element.innerText || element.textContent || element.getAttribute('aria-label')),
@@ -88,7 +110,7 @@ PAGE_SNAPSHOT_SCRIPT = """
     ? document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (node) => {
       const parent = node.parentElement;
-      if (!parent || !isVisible(parent)) return NodeFilter.FILTER_REJECT;
+      if (!parent || !isVisible(parent) || !inScope(parent)) return NodeFilter.FILTER_REJECT;
       if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     },
@@ -112,7 +134,7 @@ PAGE_SNAPSHOT_SCRIPT = """
     .map((link) => `⟦HSE_LMS_LINK_${link.index}⟧`);
 
   const buttons = Array.from(document.querySelectorAll('button, input[type="button"], input[type="submit"], a[role="button"]'))
-    .filter(isVisible)
+    .filter(element => isVisible(element) && inScope(element))
     .map((element) => ({
       text: clean(element.innerText || element.value || element.getAttribute('aria-label') || element.getAttribute('title')),
       type: clean(element.getAttribute('type')),
@@ -120,8 +142,8 @@ PAGE_SNAPSHOT_SCRIPT = """
       action: element.href || element.formAction || '',
     }));
 
-  const forumRows = forumIndex ? [...document.querySelectorAll(forumRowSelector)].filter(isVisible).length : 0;
-  return {title: document.title, heading, text: chunks.concat(iconLinks).join('\\n'), links, buttons, forumRows};
+  const forumRows = rows.length - archived.size;
+  return {title: document.title, heading, text: chunks.concat(iconLinks).join('\\n'), links, buttons, forumRows, archivedRows: archived.size};
 }
 """
 
@@ -335,7 +357,8 @@ async def capture_page(
         if is_gradebook:
             data = await page.evaluate(GRADEBOOK_SNAPSHOT_SCRIPT)
         else:
-            data = await page.evaluate(PAGE_SNAPSHOT_SCRIPT, is_forum_index)
+            year = getattr(args, "forum_year", None)
+            data = await page.evaluate(PAGE_SNAPSHOT_SCRIPT, [is_forum_index, year and year[:4]])
     except PlaywrightError as exc:
         capture.errors.append(f"snapshot: {safe_error(exc)}")
         logger.log(f"snapshot warning for {redact_url(url)}: {safe_error(exc)}")
@@ -391,7 +414,9 @@ async def capture_page(
         discussion_count = sum(should_queue_link(link, url, args) for link in capture.links)
         rows = data.get("forumRows", 0)
         forum_ready = discussion_count == rows and (
-            rows > 0 or bool(EMPTY_FORUM_LABELS.intersection(capture.text_lines))
+            rows > 0
+            or data.get("archivedRows", 0) > 0
+            or bool(EMPTY_FORUM_LABELS.intersection(capture.text_lines))
         )
         if strip_fragment(final_url) != url or not forum_ready:
             capture.errors.append("snapshot: Moodle forum list did not finish loading")

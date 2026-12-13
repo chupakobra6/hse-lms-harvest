@@ -535,3 +535,45 @@ def test_repeated_full_harvest_shares_views_without_changing_history(tmp_path, c
     assert code3 == 0 and third["coverage"]["status"] == "complete"
     assert path3 != path2
     assert path1.read_bytes() == original_manifest
+
+
+@pytest.mark.parametrize("mode", ["mixed", "archive", "unfiltered"])
+def test_forum_academic_year_keeps_new_activity_and_uncertain_dates(tmp_path, course_source, mode):
+    index = "/mod/forum/view.php?id=1"
+    discussion = "/mod/forum/discuss.php?d="
+    cutoff = 1788210000  # 2026-09-01 00:00 Moscow
+    old = cutoff - 1
+    dates = [(old, old)]
+    if mode == "mixed":
+        dates.extend([(old, cutoff), (cutoff, cutoff), (old, ""), ("bad", old), (old, old - 1)])
+    rows = "".join(
+        f'<tr data-region="discussion-list-item"><td><a href="{discussion}{i}">Topic-{i}</a>'
+        f'<time id="time-created-{i}" data-timestamp="{created}"></time>'
+        f'<time id="time-modified-{i}" data-timestamp="{modified}"></time></td></tr>'
+        for i, (created, modified) in enumerate(dates, 1)
+    )
+    course_source.pages[index] = f'<main id="region-main"><table>{rows}</table></main>'
+    options = [] if mode == "unfiltered" else ["--forum-year", "2026/2027"]
+    code, _, data = harvest(tmp_path, course_source, "--url", course_source.url + index, *options)
+    assert code == 0 and data["coverage"]["status"] == "complete"
+    assert data["coverage"]["scope"].get("forum_year") == (options[-1] if options else None)
+    expected = {index, *(discussion + str(i) for i in range(2, len(dates) + 1))}
+    if mode == "unfiltered":
+        expected.add(discussion + "1")
+    assert {path for method, path in course_source.counts if method == "GET"} == expected
+    assert ("Topic-1" in str(data["pages"])) == (mode == "unfiltered")
+
+
+@pytest.mark.parametrize("prefix,extra", [("https://other.invalid", ""), ("", "&bad=2")])
+def test_archive_does_not_confirm_unrecognized_forum_links(tmp_path, course_source, prefix, extra):
+    index = "/mod/forum/view.php?id=1"
+    course_source.pages[index] = (
+        '<main id="region-main"><table><tr data-region="discussion-list-item"><td>'
+        f'<a href="{prefix}/mod/forum/discuss.php?d=1{extra}">Topic</a>'
+        '<time id="time-created-1" data-timestamp="1760000000"></time>'
+        '<time id="time-modified-1" data-timestamp="1760000000"></time></td></tr></table></main>'
+    )
+    code, _, data = harvest(
+        tmp_path, course_source, "--url", course_source.url + index, "--forum-year", "2026/2027"
+    )
+    assert code == 1 and data["coverage"]["status"] == "partial"

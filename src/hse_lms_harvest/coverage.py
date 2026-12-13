@@ -13,6 +13,7 @@ def capture_contract(args: argparse.Namespace) -> dict[str, object]:
     """Settings that change extracted HTML, independently of attachment policy."""
     return {
         "capture_version": CAPTURE_VERSION,
+        **({"forum_year": args.forum_year} if getattr(args, "forum_year", None) else {}),
         "catalog_year": getattr(args, "catalog_year", None),
         "course_gradebook": getattr(args, "course_gradebook", False),
         "open_netology_assignments": getattr(args, "open_netology_assignments", False),
