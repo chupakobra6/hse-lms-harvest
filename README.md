@@ -51,11 +51,11 @@
 
 ## Быстрый запуск
 
-Нужны Python 3.11+, `uv` и установленный Chrome: его используют сборщик и локальные браузерные регрессии в `make check`.
+`make setup` создаёт отдельную `.venv` с Python 3.14 из `uv` и зависимостями из `uv.lock`. Нужны `uv` и установленный Chrome: его используют сборщик и локальные браузерные регрессии в `make check`.
 
 ```bash
 cd hse-lms-harvest
-uv sync --extra dev
+make setup
 make check
 ```
 

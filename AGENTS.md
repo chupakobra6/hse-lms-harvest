@@ -77,7 +77,7 @@
 
 ## Команды
 - Список стандартных команд: `make help`
-- Установка/обновление зависимостей: `make setup` или `uv sync --extra dev`
+- Установка/обновление зависимостей: `make setup` или `uv sync --locked --managed-python --extra dev`
 - Помощь CLI: `uv run hse-lms-harvest --help`
 - Фокусный тест: `uv run pytest tests/test_render.py` или ближайший файл из `tests/`.
 - Все тесты: `make test` или `uv run pytest`

@@ -14,7 +14,7 @@ help:
 		'  make cleanup-dry-run Show rebuildable artifacts cleanup plan'
 
 setup:
-	uv sync --extra dev
+	uv sync --locked --managed-python --extra dev
 
 test:
 	uv run --extra dev pytest
