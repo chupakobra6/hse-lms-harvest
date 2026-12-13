@@ -168,6 +168,50 @@ def test_corrupted_hardlink_is_repaired_even_when_remote_validator_matches(tmp_p
     assert local_source.bodies == 2
 
 
+@pytest.mark.parametrize(
+    "host,old_tag,new_tag,probes,reused",
+    [
+        ("edu.hse.ru", "", "", 0, False),
+        ("edu.hse.ru", '"v1"', '"v1"', 1, True),
+        ("edu.hse.ru", '"v1"', '"v2"', 1, False),
+        ("edu.hse.ru", '"v1"', "", 1, False),
+        ("other.example", "", "", 1, True),
+    ],
+)
+def test_smart_lms_requires_etag_for_html_but_not_other_hosts(
+    tmp_path, host, old_tag, new_tag, probes, reused
+):
+    url = f"https://{host}/course/section.php?id=1"
+    args = build_parser().parse_args(["harvest", "--url", url])
+    # Even identical dates and lengths do not certify dynamic Smart LMS HTML.
+    date_only = {"last-modified": "Wed, 13 May 2026 10:00:00 GMT", "content-length": "123"}
+    previous = PageCapture(
+        1,
+        url,
+        url,
+        "Course",
+        "Course",
+        ["Deadline: May 14"],
+        capture_contract=capture_contract(args),
+        source_metadata={**date_only, "etag": old_tag},
+    )
+    previous.content_fingerprint = page_content_fingerprint(previous)
+    reuse = PageReuseIndex(tmp_path / "manifest.json", tmp_path, {url: previous})
+    logger, diagnostics = diagnostic(tmp_path)
+    requests = []
+
+    async def head(target, *, timeout):
+        requests.append(target)
+        return SimpleNamespace(ok=True, headers={**date_only, "etag": new_tag})
+
+    context = SimpleNamespace(request=SimpleNamespace(head=head))
+    result = asyncio.run(
+        maybe_reuse_page(context, url, 1, args, reuse, tmp_path, logger, diagnostics)
+    )
+    assert requests == [url] * probes
+    assert (result is not None) is reused
+
+
 def test_page_reuse_validates_attachments_and_repairs_missing_files(tmp_path, local_source):
     source = local_source
     url = source.url + "/course/view.php?id=1"

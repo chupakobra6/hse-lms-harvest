@@ -4,6 +4,7 @@ import argparse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
@@ -188,18 +189,22 @@ async def maybe_reuse_page(
         return None
 
     previous = reuse.get(url)
-    if (
-        previous is None
-        or previous.errors
-        or previous.capture_contract != capture_contract(args)
-        or previous.content_fingerprint != page_content_fingerprint(previous)
+    if previous is None or previous.errors or previous.capture_contract != capture_contract(args):
+        return None
+
+    # Smart LMS stamps dynamic HTML with the response time. A date-only probe
+    # would repeat the page request, often after a HEAD timeout. Read it live.
+    require_etag = urlparse(url).hostname == "edu.hse.ru"
+    previous_metadata = previous.source_metadata
+    if args.page_cache == "validate" and (
+        not metadata_has_validators(previous_metadata)
+        or (require_etag and not previous_metadata.get("etag"))
     ):
+        return None
+    if previous.content_fingerprint != page_content_fingerprint(previous):
         return None
 
     if args.page_cache == "validate":
-        previous_metadata = previous.source_metadata
-        if not metadata_has_validators(previous_metadata):
-            return None
         current_metadata = await fetch_page_head_metadata(
             context,
             url,
@@ -208,7 +213,7 @@ async def maybe_reuse_page(
             diagnostics=diagnostics,
             page_index=index,
         )
-        if current_metadata is None:
+        if current_metadata is None or (require_etag and not current_metadata.get("etag")):
             logger.log(f"[{index}/{args.max_pages}] page cache miss no validators {safe_url(url)}")
             return None
         if not metadata_matches(previous_metadata, current_metadata):
