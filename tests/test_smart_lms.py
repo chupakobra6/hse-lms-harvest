@@ -101,7 +101,7 @@ def test_detail_clock_cannot_advance_by_reuse_and_near_dates_stay_live():
 
 
 @pytest.fixture
-def smart_course(monkeypatch, tmp_path):
+def smart_course(monkeypatch, tmp_path, no_shader_disk_cache):
     """Only Playwright's local route handler supplies pages; no live LMS requests."""
     source = SimpleNamespace(
         state=outline(), counts=Counter(), fail=False, feedback="first", empty=False

@@ -3,6 +3,19 @@ from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
 
 import pytest
+from playwright.async_api import BrowserType
+
+
+@pytest.fixture
+def no_shader_disk_cache(monkeypatch):
+    # Keep real, isolated persistent profiles for resume tests without Chrome's shader files.
+    launch = BrowserType.launch_persistent_context
+
+    async def launch_without_cache(self, *args, **kwargs):
+        kwargs["args"] = [*(kwargs.get("args") or []), "--disable-gpu-shader-disk-cache"]
+        return await launch(self, *args, **kwargs)
+
+    monkeypatch.setattr(BrowserType, "launch_persistent_context", launch_without_cache)
 
 
 @pytest.fixture

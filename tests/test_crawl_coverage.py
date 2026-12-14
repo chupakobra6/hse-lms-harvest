@@ -14,7 +14,7 @@ from hse_lms_harvest.manifest import latest_manifest_path, render_dump_from_mani
 
 
 @pytest.fixture
-def course_source(serve_http):
+def course_source(serve_http, no_shader_disk_cache):
     state = SimpleNamespace(
         links=[1, 2],
         pages={},
@@ -184,6 +184,7 @@ def test_direct_moodle_forum_confirms_the_index_and_its_listed_discussions(
 @pytest.mark.parametrize(
     "mode", ["disabled", "enabled", "no-grades", "header-only", "missing-table"]
 )
+@pytest.mark.usefixtures("no_shader_disk_cache")
 def test_exact_course_gradebook_discovers_only_visible_assessments(tmp_path, monkeypatch, mode):
     origin = "https://edu.hse.ru"
     report = origin + "/grade/report/user/index.php?id=1"
