@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
         return 130
-    except CredentialError as exc:
+    except (CredentialError, LoginNavigationError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     return 0
@@ -710,6 +710,64 @@ async def close_context(
         )
 
 
+class LoginNavigationError(RuntimeError):
+    """The start document could not be loaded before authentication."""
+
+
+async def open_login_start(
+    page: Page, start_url: str, logger: RunLogger, diagnostics: DiagnosticRecorder
+) -> None:
+    for attempt in (1, 2):
+        previous_url = page.url
+        try:
+            response = await page.goto(start_url, wait_until="commit", timeout=30_000)
+        except PlaywrightError as exc:
+            reason = safe_error(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            # A competing SSO redirect can interrupt goto but still commit a valid document.
+            with suppress(PlaywrightError):
+                await page.wait_for_load_state("domcontentloaded", timeout=2_000)
+            if (
+                ("ERR_ABORTED" in reason or "interrupted by another navigation" in reason)
+                and page.url != previous_url
+                and page.url.startswith(("http://", "https://"))
+            ):
+                diagnostics.warning(
+                    "login_start_navigation_warning",
+                    "Start navigation interrupted; continuing on redirected page",
+                    url=start_url,
+                    details={"exception": reason},
+                )
+                return
+        else:
+            if response and (response.status == 429 or response.status >= 500):
+                reason = f"HTTP {response.status}"
+                break
+            with suppress(PlaywrightError):
+                await page.wait_for_load_state("domcontentloaded", timeout=5_000)
+            if not page.url.startswith("chrome-error:"):
+                return
+            reason = "browser network error page"
+
+        if attempt == 1 and not page.is_closed():
+            logger.log(f"retrying login start navigation: {reason}")
+            diagnostics.warning(
+                "login_start_navigation_warning",
+                "Retrying start URL before login check",
+                url=start_url,
+                details={"exception": reason},
+            )
+            await asyncio.sleep(1)
+        else:
+            break
+
+    message = f"Login start navigation failed before authentication: {reason}"
+    logger.log(message)
+    await diagnostics.error(
+        "login_start_navigation_failed", message, url=start_url, details={"attempts": attempt}
+    )
+    raise LoginNavigationError(message)
+
+
 async def ensure_logged_in(
     context: BrowserContext,
     page: Page,
@@ -720,20 +778,7 @@ async def ensure_logged_in(
     screenshots: ScreenshotPolicy,
     diagnostics: DiagnosticRecorder,
 ) -> None:
-    try:
-        await page.goto(start_url, wait_until="commit", timeout=30_000)
-        with suppress(PlaywrightError):
-            await page.wait_for_load_state("domcontentloaded", timeout=5_000)
-    except PlaywrightError as exc:
-        logger.log(f"login start navigation warning for {safe_url(start_url)}: {safe_error(exc)}")
-        diagnostics.warning(
-            "login_start_navigation_warning",
-            "Start URL navigation failed before login check; continuing with current page state",
-            url=start_url,
-            details={"exception": safe_error(exc)},
-        )
-        with suppress(PlaywrightError):
-            await page.wait_for_load_state("domcontentloaded", timeout=2_000)
+    await open_login_start(page, start_url, logger, diagnostics)
     if await page_looks_logged_in(page, start_url):
         logger.log(f"already logged in at {safe_url(page.url)}")
         return
@@ -767,7 +812,8 @@ async def ensure_logged_in(
             if logged_in_page is not None:
                 logger.log(f"login detected at {safe_url(logged_in_page.url)}")
                 return
-        logger.log("auto-login requested but stored credentials were not available")
+        else:
+            logger.log("auto-login requested but stored credentials were not available")
 
     if args.headless:
         await diagnostics.error(
