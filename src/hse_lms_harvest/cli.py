@@ -8,7 +8,7 @@ import sys
 from collections import deque
 from contextlib import suppress
 from dataclasses import asdict
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -28,7 +28,7 @@ from .cleanup import run_cleanup
 from .cli_args import build_parser
 from .club404 import export as export_club404
 from .course import resolve_course_url
-from .coverage import COVERAGE_VERSION, coverage_scope, make_coverage
+from .coverage import COVERAGE_VERSION, coverage_scope, make_coverage, page_confirmed
 from .credentials import (
     CredentialError,
     credentials_status,
@@ -62,6 +62,7 @@ from .model import PageCapture
 from .netology import course_page_visible, is_netology_url, practice_tests_url
 from .page_cache import load_page_reuse_index, maybe_reuse_page
 from .privacy import redact_url, strip_fragment
+from .smart_lms import CourseIndex, IndexListener
 from .snapshot_storage import RenderWriter
 from .text import stable_slug
 
@@ -304,6 +305,16 @@ async def page_looks_logged_in(page: Page, start_url: str) -> bool:
 
 async def run_harvest(args: argparse.Namespace) -> int:
     gradebook = course_gradebook_url(args.url) if args.course_gradebook else None
+    if args.smart_lms_incremental and (
+        not course_gradebook_url(args.url)
+        or args.course_title
+        or args.allow_state_changes
+        or args.page_cache != "validate"
+        or args.trust_file_cache
+    ):
+        raise ValueError(
+            "--smart-lms-incremental requires a direct read-only HSE course with validated caches"
+        )
     if args.course_gradebook and (not gradebook or args.course_title):
         raise ValueError(
             "--course-gradebook requires a direct HSE course URL without --course-title"
@@ -405,7 +416,9 @@ async def run_harvest(args: argparse.Namespace) -> int:
                 "source_url": redact_url(resolved_start_url),
                 "requested_url": redact_url(args.url),
                 "course_title": args.course_title,
-                "captured_at": datetime.now().isoformat(timespec="seconds"),
+                "captured_at": (
+                    datetime.now(UTC) if args.smart_lms_incremental else datetime.now()
+                ).isoformat(timespec="seconds"),
                 "profile_dir": str(profile),
                 "errors": errors,
                 "coverage": make_coverage(
@@ -467,6 +480,12 @@ async def run_harvest(args: argparse.Namespace) -> int:
                 context, page, args.url, args, debug_dir, logger, screenshots, diagnostics
             )
 
+        # A previous login navigation may have populated the tab's session cache.
+        if args.smart_lms_incremental and (args.ensure_login or args.auto_login):
+            login_page = page
+            page = await context.new_page()
+            page.set_default_timeout(12_000)
+            await login_page.close()
         workers = [page]
         for _ in range(args.page_concurrency - 1):
             worker = await context.new_page()
@@ -497,6 +516,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
                 raise RuntimeError("resume requires a partial dump with the same capture scope")
             if compatible:
                 resume_confirmed = set(page_reuse.coverage.get("confirmed_urls") or [])
+                resume_confirmed.update(page_reuse.coverage.get("deferred_urls") or [])
                 resumed_from = str(page_reuse.manifest_path)
                 resume_order = {
                     url: index
@@ -507,6 +527,9 @@ async def run_harvest(args: argparse.Namespace) -> int:
         )
         if gradebook:
             live_refresh_urls.add(gradebook)
+        course_index = CourseIndex()
+        if args.smart_lms_incremental:
+            live_refresh_urls.add(strip_fragment(resolved_start_url))
         queue.append(resolved_start_url)
         queued.add(strip_fragment(resolved_start_url))
         tests_tab = practice_tests_url(resolved_start_url) if args.assignments_only else None
@@ -517,6 +540,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
         checkpoint()
 
         async def capture_one(url: str, index: int, worker: Page) -> tuple[PageCapture, bool]:
+            nonlocal course_index
             capture = None
             if strip_fragment(url) not in live_refresh_urls:
                 # The cache may materialize attachments; serialize those writes.
@@ -532,11 +556,13 @@ async def run_harvest(args: argparse.Namespace) -> int:
                         diagnostics,
                         file_cache=file_cache,
                         downloaded_urls=downloaded_urls,
+                        course_index=course_index,
                     )
             if capture is not None:
                 return capture, True
             logger.log(f"[{index}] capture {safe_url(url)}")
-            return await capture_page(
+            listener = IndexListener(worker) if args.smart_lms_incremental and index == 1 else None
+            captured = await capture_page(
                 context,
                 worker,
                 url,
@@ -550,7 +576,22 @@ async def run_harvest(args: argparse.Namespace) -> int:
                 file_cache,
                 diagnostics,
                 download_lock=download_lock,
-            ), False
+            )
+            if listener:
+                course_index = await listener.read(url, diagnostics)
+                if not captured.text_lines or strip_fragment(captured.final_url) != url:
+                    captured.errors.append("snapshot: requested Moodle course did not open")
+                    await diagnostics.error(
+                        "smart_lms_root_unverified",
+                        "Empty or unexpected course root",
+                        url=url,
+                        page_index=index,
+                    )
+                if not page_confirmed(captured):
+                    course_index = CourseIndex()
+            elif args.smart_lms_incremental:
+                course_index.record(captured, datetime.now(UTC))
+            return captured, False
 
         try:
             while queue:

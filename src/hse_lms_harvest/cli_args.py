@@ -118,6 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     harvest.add_argument(
+        "--smart-lms-incremental",
+        action="store_true",
+        help="Inspect Moodle's course index live and rotate unchanged static details within 72 hours.",
+    )
+    harvest.add_argument(
         "--page-head-timeout-ms",
         type=int,
         default=DEFAULT_PAGE_HEAD_TIMEOUT_MS,

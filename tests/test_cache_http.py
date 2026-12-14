@@ -1,19 +1,22 @@
 import asyncio
 from collections import Counter
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from playwright.async_api import async_playwright
 
 from hse_lms_harvest.cli_args import build_parser
-from hse_lms_harvest.coverage import capture_contract
+from hse_lms_harvest.coverage import COVERAGE_VERSION, capture_contract, coverage_scope
 from hse_lms_harvest.debug import DiagnosticRecorder, RunLogger, ScreenshotPolicy
 from hse_lms_harvest.downloads import download_one_file
 from hse_lms_harvest.file_cache import FileCache
 from hse_lms_harvest.manifest import page_content_fingerprint
 from hse_lms_harvest.model import Link, PageCapture
 from hse_lms_harvest.page_cache import PageReuseIndex, maybe_reuse_page
+from hse_lms_harvest.smart_lms import CourseIndex
 
 
 @pytest.fixture
@@ -212,7 +215,10 @@ def test_smart_lms_requires_etag_for_html_but_not_other_hosts(
     assert (result is not None) is reused
 
 
-def test_page_reuse_validates_attachments_and_repairs_missing_files(tmp_path, local_source):
+@pytest.mark.parametrize("deferred", [False, True])
+def test_page_reuse_validates_attachments_and_repairs_missing_files(
+    tmp_path, local_source, deferred
+):
     source = local_source
     url = source.url + "/course/view.php?id=1"
     args = build_parser().parse_args(["harvest", "--url", url, "--download-files"])
@@ -231,6 +237,18 @@ def test_page_reuse_validates_attachments_and_repairs_missing_files(tmp_path, lo
     )
     previous.content_fingerprint = page_content_fingerprint(previous)
     reuse = PageReuseIndex(tmp_path / "old/manifest.json", tmp_path / "old", {url: previous})
+    course_index = None
+    if deferred:
+        # Exercise the same attachment policy with a local stand-in for a static Moodle detail.
+        args.smart_lms_incremental = True
+        course_index = CourseIndex("revision", {url})
+        course_index.record(previous, datetime.now(UTC))
+        reuse.profile_dir = str(Path(args.profile).resolve())
+        reuse.coverage = {
+            "version": COVERAGE_VERSION,
+            "status": "complete",
+            "scope": coverage_scope(args, url),
+        }
     logger, diagnostics = diagnostic(tmp_path)
 
     async def run():
@@ -252,6 +270,7 @@ def test_page_reuse_validates_attachments_and_repairs_missing_files(tmp_path, lo
                         logger,
                         diagnostics,
                         file_cache=cache,
+                        course_index=course_index,
                     )
                     assert capture is not None
                     assert capture.text_lines == ["Assignment"]
@@ -277,6 +296,7 @@ def test_page_reuse_validates_attachments_and_repairs_missing_files(tmp_path, lo
                             logger,
                             diagnostics,
                             file_cache=cache,
+                            course_index=course_index,
                         )
                         is None
                     )

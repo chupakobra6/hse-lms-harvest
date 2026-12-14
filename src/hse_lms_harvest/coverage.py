@@ -4,6 +4,7 @@ import argparse
 
 from .model import PageCapture
 from .privacy import redact_url, strip_fragment
+from .smart_lms import MAX_AGE_DAYS, detail_due
 
 CAPTURE_VERSION = 7
 COVERAGE_VERSION = 1
@@ -64,13 +65,33 @@ def make_coverage(
     pending = list(dict.fromkeys([*map(strip_fragment, remaining), *failed]))
     trusted = args.page_cache == "trust" or (args.download_files and args.trust_file_cache)
     status = "unknown" if trusted else "partial" if pending or stop_reason else "complete"
+    deferred = {
+        strip_fragment(p.url): due
+        for p in pages
+        if getattr(args, "smart_lms_incremental", False)
+        and page_confirmed(p)
+        and (due := detail_due(p))
+    }
     return {
+        **(
+            {
+                "deferred_urls": list(deferred),
+                "detail_refresh_due_at": min(deferred.values()).isoformat(),
+                "detail_max_age_hours": MAX_AGE_DAYS * 24,
+            }
+            if deferred
+            else {}
+        ),
         "version": COVERAGE_VERSION,
         "status": status,
         "scope": coverage_scope(args, start_url),
         "confirmed_urls": []
         if trusted
-        else [strip_fragment(page.url) for page in pages if page_confirmed(page)],
+        else [
+            strip_fragment(page.url)
+            for page in pages
+            if page_confirmed(page) and strip_fragment(page.url) not in deferred
+        ],
         "remaining_urls": pending,
         "stop_reason": "unverified_cache"
         if trusted

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -9,7 +10,7 @@ from urllib.parse import urlparse
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 
-from .coverage import COVERAGE_VERSION, capture_contract
+from .coverage import COVERAGE_VERSION, capture_contract, coverage_scope
 from .debug import DiagnosticRecorder, RunLogger, safe_url
 from .downloads import concise_error, download_files, page_download_links
 from .file_cache import FileCache
@@ -26,6 +27,7 @@ from .manifest import (
 )
 from .model import PageCapture
 from .privacy import strip_fragment
+from .smart_lms import CourseIndex
 
 
 @dataclass
@@ -34,6 +36,7 @@ class PageReuseIndex:
     dump_dir: Path
     pages_by_url: dict[str, PageCapture]
     coverage: dict = field(default_factory=dict)
+    profile_dir: str = ""
 
     def get(self, url: str) -> PageCapture | None:
         return self.pages_by_url.get(strip_fragment(url))
@@ -100,6 +103,7 @@ def _index_manifest(manifest_path: Path, manifest: dict[str, Any]) -> PageReuseI
         dump_dir=manifest_path.parent,
         pages_by_url=pages_by_url,
         coverage=coverage,
+        profile_dir=manifest.get("profile_dir", ""),
     )
 
 
@@ -153,7 +157,9 @@ def _load_automatic_resume_index(
 
 
 def _validate_resume_urls(coverage: dict[str, Any]) -> None:
-    for key in ("confirmed_urls", "remaining_urls"):
+    for key in ("confirmed_urls", "remaining_urls", "deferred_urls"):
+        if key == "deferred_urls" and key not in coverage:
+            continue
         urls = coverage.get(key)
         if not isinstance(urls, list) or not all(
             isinstance(url, str) and url.strip() for url in urls
@@ -184,6 +190,7 @@ async def maybe_reuse_page(
     *,
     file_cache: FileCache | None = None,
     downloaded_urls: set[str] | None = None,
+    course_index: CourseIndex | None = None,
 ) -> PageCapture | None:
     if reuse is None:
         return None
@@ -196,7 +203,28 @@ async def maybe_reuse_page(
     # would repeat the page request, often after a HEAD timeout. Read it live.
     require_etag = urlparse(url).hostname == "edu.hse.ru"
     previous_metadata = previous.source_metadata
-    if args.page_cache == "validate" and (
+    incremental = getattr(args, "smart_lms_incremental", False)
+    if incremental:
+        if (
+            reuse.coverage.get("version") != COVERAGE_VERSION
+            or reuse.coverage.get("status") not in {"complete", "partial"}
+            or reuse.coverage.get("scope") != coverage_scope(args, args.url)
+            or reuse.profile_dir != str(Path(args.profile).expanduser().resolve())
+        ):
+            return None
+        try:
+            if course_index is None or not course_index.can_defer(previous, url, datetime.now(UTC)):
+                return None
+        except (ValueError, OverflowError) as exc:
+            diagnostics.warning(
+                "smart_lms_invalid_detail",
+                "Invalid detail timestamp; reading live",
+                page_index=index,
+                url=url,
+                details={"exception": type(exc).__name__},
+            )
+            return None
+    elif args.page_cache == "validate" and (
         not metadata_has_validators(previous_metadata)
         or (require_etag and not previous_metadata.get("etag"))
     ):
@@ -204,7 +232,7 @@ async def maybe_reuse_page(
     if previous.content_fingerprint != page_content_fingerprint(previous):
         return None
 
-    if args.page_cache == "validate":
+    if not incremental and args.page_cache == "validate":
         current_metadata = await fetch_page_head_metadata(
             context,
             url,
