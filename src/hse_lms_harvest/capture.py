@@ -15,7 +15,7 @@ from playwright.async_api import Error as PlaywrightError
 from .classify import classify_link, is_ignored_capture_url, looks_like_course_link
 from .coverage import capture_contract
 from .debug import DiagnosticRecorder, RunLogger, ScreenshotPolicy, safe_error, save_screenshot
-from .downloads import download_files, page_download_links
+from .downloads import assessment_download_label, download_files, page_download_links
 from .file_cache import FileCache
 from .gradebook import GRADEBOOK_SNAPSHOT_SCRIPT, course_gradebook_url
 from .manifest import page_content_fingerprint, response_metadata
@@ -104,6 +104,8 @@ PAGE_SNAPSHOT_SCRIPT = """
   const links = linkElements.map((element) => ({
     text: clean(element.innerText || element.textContent || element.getAttribute('aria-label')),
     href: element.href,
+    courseIndex: !!element.closest('#course-index, #theme_boost-drawers-courseindex, .courseindex')
+      && !element.closest('#region-main'),
     title: clean(element.getAttribute('title')),
     role: clean(element.getAttribute('role')),
   }));
@@ -414,7 +416,7 @@ async def capture_page(
     raw_links = data.get("links") or []
     linked_text = restore_inline_link_markdown(data.get("text") or "", raw_links, final_url)
     capture.text_lines = split_visible_text(linked_text)
-    capture.links = build_links(raw_links, final_url)
+    capture.links = build_links(raw_links, final_url, assignments_only=args.assignments_only)
     capture.buttons = build_buttons(data.get("buttons") or [])
     if is_forum_index:
         discussion_count = sum(should_queue_link(link, url, args) for link in capture.links)
@@ -655,8 +657,11 @@ def capture_has_network_disconnect(capture: PageCapture) -> bool:
     return any(is_network_disconnect_error(error) for error in capture.errors)
 
 
-def build_links(raw_links: list[dict[str, str]], base_url: str) -> list[Link]:
+def build_links(
+    raw_links: list[dict[str, Any]], base_url: str, *, assignments_only: bool = False
+) -> list[Link]:
     result: list[Link] = []
+    detail = assignments_only and urlparse(base_url).path.startswith("/mod/")
     seen: dict[str, int] = {}
     for raw in raw_links:
         href = strip_fragment(urljoin(base_url, raw.get("href") or ""))
@@ -667,6 +672,12 @@ def build_links(raw_links: list[dict[str, str]], base_url: str) -> list[Link]:
             continue
         if href in seen:
             index = seen[href]
+            # A real attachment in the body takes precedence over a sidebar
+            # copy even when the sidebar was first in document order.
+            if result[index].kind == "course-index-file" and not raw.get("courseIndex"):
+                result[index] = Link(
+                    text=text, url=result[index].url, kind=classify_link(text, href)
+                )
             if is_netology_url(href) and result[index].text in {"Доступа пока нет", "Доступ с"}:
                 result[index] = Link(
                     text=text, url=result[index].url, kind=classify_link(text, href)
@@ -675,6 +686,13 @@ def build_links(raw_links: list[dict[str, str]], base_url: str) -> list[Link]:
         seen[href] = len(result)
         kind = classify_link(text, href)
         stored_href = redact_url(href) if kind == "unsafe" or has_sensitive_query(href) else href
+        if (
+            detail
+            and raw.get("courseIndex")
+            and kind in {"file", "maybe-file"}
+            and not assessment_download_label(text)
+        ):
+            kind = "course-index-file"
         result.append(Link(text=text, url=stored_href, kind=kind))
     return result
 
@@ -747,7 +765,7 @@ def should_queue_link(link: Link, start_url: str, args: argparse.Namespace) -> b
         return False
     if link.kind == "unsafe":
         return False
-    if link.kind == "file":
+    if link.kind in {"file", "course-index-file"}:
         return False
     if link.kind == "action" and not args.visit_action_pages:
         return False

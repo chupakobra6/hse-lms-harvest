@@ -3,17 +3,23 @@ from __future__ import annotations
 import argparse
 
 from .model import PageCapture
+from .netology import is_netology_url
 from .privacy import redact_url, strip_fragment
 from .smart_lms import MAX_AGE_DAYS, detail_due
 
 CAPTURE_VERSION = 7
+MOODLE_ASSIGNMENTS_CAPTURE_VERSION = 8
 COVERAGE_VERSION = 1
 
 
 def capture_contract(args: argparse.Namespace) -> dict[str, object]:
     """Settings that change extracted HTML, independently of attachment policy."""
     return {
-        "capture_version": CAPTURE_VERSION,
+        "capture_version": (
+            MOODLE_ASSIGNMENTS_CAPTURE_VERSION
+            if getattr(args, "assignments_only", False) and not is_netology_url(args.url)
+            else CAPTURE_VERSION
+        ),
         **({"forum_year": args.forum_year} if getattr(args, "forum_year", None) else {}),
         "catalog_year": getattr(args, "catalog_year", None),
         "course_gradebook": getattr(args, "course_gradebook", False),

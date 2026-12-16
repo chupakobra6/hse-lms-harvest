@@ -107,6 +107,10 @@ def page_download_links(page: PageCapture, *, assignments_only: bool) -> list[Li
         "/course/section.php",
     }:
         return page.links
+    return [link for link in page.links if assessment_download_label(link.text)]
+
+
+def assessment_download_label(text: str) -> bool:
     assessment_labels = (
         "силлабус",
         "программа дисциплины",
@@ -115,11 +119,7 @@ def page_download_links(page: PageCapture, *, assignments_only: bool) -> list[Li
         "аттестация",
         "экзамен",
     )
-    return [
-        link
-        for link in page.links
-        if any(label in link.text.casefold() for label in assessment_labels)
-    ]
+    return any(label in text.casefold() for label in assessment_labels)
 
 
 async def download_files(

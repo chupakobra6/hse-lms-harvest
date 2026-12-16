@@ -55,7 +55,10 @@ def course_source(serve_http, no_shader_disk_cache):
             )
             html = state.pages.get(self.path, html)
             self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            is_file = self.path.startswith(("/mod/resource/view.php", "/pluginfile.php/"))
+            self.send_header(
+                "Content-Type", "application/pdf" if is_file else "text/html; charset=utf-8"
+            )
             self.send_header("Content-Length", str(len(html.encode())))
             if state.validators:
                 self.send_header("ETag", '"' + str(hash(html)) + '"')
@@ -655,3 +658,57 @@ def test_complete_atomic_snapshot_is_saved_before_browser_shutdown(
     assert saved == [snapshot]
     assert snapshot["coverage"]["status"] == "complete"
     assert snapshot["page_count"] == 3
+
+
+@pytest.mark.parametrize("detail", ["forum", "assign", "quiz"])
+def test_assignment_only_ignores_only_unrelated_sidebar_files_even_on_cache_hit(
+    tmp_path, course_source, detail
+):
+    source = course_source
+    page = f"/mod/{detail}/view.php?id=2"
+    slides = "/mod/resource/view.php?id=3"
+    linked = "/mod/resource/view.php?id=4"
+    handout = "/pluginfile.php/5/handout.pdf"
+    syllabus = "/mod/resource/view.php?id=6"
+    source.pages = {
+        "/course/view.php?id=1": f'<a href="{page}">Assessment</a>',
+        page: (
+            '<div id="theme_boost-drawers-courseindex"><div id="course-index">'
+            f'<a href="{slides}">Webinar slides</a>'
+            f'<a href="{linked}">Also in sidebar</a>'
+            f'<a href="{syllabus}">Силлабус</a></div></div>'
+            '<main id="region-main">'
+            f'<a href="{linked}#attachment">Same file in task</a>'
+            f'<a href="{handout}">Required handout</a></main>'
+        ),
+        slides: "%PDF-slides",
+        linked: "%PDF-attached",
+        handout: "%PDF-handout",
+        syllabus: "%PDF-syllabus",
+    }
+    source.failed.add(slides)
+    for warm in (False, True):
+        code, path, snapshot = harvest(tmp_path, source, "--assignments-only", "--download-files")
+        assert code == 0
+        capture = snapshot["pages"][1]
+        assert bool(capture["reused_from"]) == warm
+        assert snapshot["coverage"]["scope"]["capture_version"] == 8
+        assert any("Webinar slides" in line for line in capture["text_lines"])
+        kinds = {link["url"]: link["kind"] for link in capture["links"]}
+        assert kinds[source.url + slides] == "course-index-file"
+        assert kinds[source.url + linked] == "file"
+        assert source.counts["GET", slides] == source.counts["HEAD", slides] == 0
+        assert {file.read_bytes() for file in (path.parent / "files").iterdir()} == {
+            b"%PDF-attached",
+            b"%PDF-handout",
+            b"%PDF-syllabus",
+        }
+    # The same failed request in full mode, or inside a real task, must stay partial.
+    code, _, full = harvest(tmp_path, source, "--download-files")
+    assert code == 1
+    assert full["coverage"]["scope"]["capture_version"] == 7
+    assert full["coverage"]["stop_reason"] == "capture_error"
+    source.pages[page] += f'<main><a href="{slides}">Required document</a></main>'
+    code, _, failed = harvest(tmp_path, source, "--assignments-only", "--download-files")
+    assert code == 1
+    assert failed["coverage"]["remaining_urls"] == [source.url + page]
