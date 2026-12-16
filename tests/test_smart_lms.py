@@ -193,6 +193,7 @@ def smart_course(monkeypatch, tmp_path, no_shader_disk_cache):
         )
         status = asyncio.run(cli.run_harvest(args))
         source.path = latest_manifest_path(tmp_path / "out")
+        assert source.path is not None
         snapshot = json.loads(source.path.read_text())
         assert status == (0 if snapshot["coverage"]["status"] == "complete" else 1)
         return snapshot

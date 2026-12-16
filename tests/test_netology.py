@@ -1,9 +1,10 @@
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Locator, Page, async_playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
-from playwright.async_api import async_playwright
 
 from hse_lms_harvest.cli import build_parser
 from hse_lms_harvest.netology import (
@@ -19,47 +20,14 @@ START = "https://netology.ru/profile/program/bhebfs-25-abcos-3/schedule"
 TASK = "https://netology.ru/profile/program/bhebfs-25-abcos-3/lessons/659457/lesson_items/3552339"
 
 
-class FakeButton:
-    def __init__(self, present: bool) -> None:
-        self.present = present
-        self.clicked = False
-
-    async def count(self) -> int:
-        return int(self.present)
-
-    async def click(self) -> None:
-        self.clicked = True
-
-
-class FakeMarkdown:
-    def __init__(self) -> None:
-        self.waited = False
-
-    async def wait_for(self, *, state: str, timeout: int) -> None:
-        assert (state, timeout) == ("visible", 15_000)
-        self.waited = True
-
-
-class FakePage:
-    def __init__(self, present: bool, title: str = "Задание: работа") -> None:
-        self.button = FakeButton(present)
-        self.markdown = FakeMarkdown()
-        self.page_title = title
-
-    async def title(self) -> str:
-        return self.page_title
-
-    def get_by_role(self, role: str, *, name: str, exact: bool) -> FakeButton:
-        assert (role, name, exact) == ("button", "Приступить к заданию", True)
-        return self.button
-
-    def locator(self, selector: str) -> "FakePage":
-        assert selector == '[id^="markdown-"]'
-        return self
-
-    @property
-    def first(self) -> FakeMarkdown:
-        return self.markdown
+def assignment_page(present: bool, title: str = "Задание: работа") -> Mock:
+    page = Mock(spec_set=Page)
+    page.title.return_value = title
+    button = Mock(spec_set=Locator)
+    button.count.return_value = int(present)
+    page.get_by_role.return_value = button
+    page.locator.return_value.first = Mock(spec_set=Locator)
+    return page
 
 
 def test_netology_module_traversal_never_leaves_selected_module() -> None:
@@ -93,18 +61,23 @@ def test_starting_assignment_is_explicit_and_never_submits() -> None:
     assert parser.parse_args(
         ["harvest", "--url", START, "--open-netology-assignments"]
     ).open_netology_assignments
-    page = FakePage(True)
+    page = assignment_page(True)
     assert asyncio.run(open_assignment_for_reading(page, TASK))
-    assert page.button.clicked and page.markdown.waited
-    other = FakePage(True)
+    page.get_by_role.assert_called_once_with("button", name="Приступить к заданию", exact=True)
+    page.get_by_role.return_value.click.assert_awaited_once_with()
+    page.locator.assert_called_once_with('[id^="markdown-"]')
+    page.locator.return_value.first.wait_for.assert_awaited_once_with(
+        state="visible", timeout=15_000
+    )
+    other = assignment_page(True)
     assert not asyncio.run(open_assignment_for_reading(other, START))
-    assert not other.button.clicked
-    started = FakePage(False)
+    other.get_by_role.return_value.click.assert_not_awaited()
+    started = assignment_page(False)
     assert not asyncio.run(open_assignment_for_reading(started, TASK))
-    assert not started.button.clicked
-    quiz = FakePage(True, title="Тест: итоговый")
+    started.get_by_role.return_value.click.assert_not_awaited()
+    quiz = assignment_page(True, title="Тест: итоговый")
     assert not asyncio.run(open_assignment_for_reading(quiz, TASK))
-    assert not quiz.button.clicked
+    quiz.get_by_role.return_value.click.assert_not_awaited()
 
 
 def test_practice_readiness_accepts_loaded_empty_state_but_not_loading() -> None:
@@ -114,36 +87,37 @@ def test_practice_readiness_accepts_loaded_empty_state_but_not_loading() -> None
             page = await browser.new_page()
             url = START.removesuffix("schedule") + "execution/tasks"
 
-            class ShortTimeoutPage:
-                def __init__(self, current_url: str) -> None:
-                    self.url = current_url
+            async def short_wait(expression: str, *, timeout: int) -> None:
+                assert timeout == 15_000
+                await page.wait_for_function(expression, timeout=200)
 
-                async def wait_for_function(self, expression: str, *, timeout: int) -> None:
-                    assert timeout == 15_000
-                    await page.wait_for_function(expression, timeout=200)
+            def short_timeout_page(current_url: str) -> Mock:
+                view = Mock(spec_set=Page, url=current_url)
+                view.wait_for_function.side_effect = short_wait
+                return view
 
             await page.set_content(
                 "<title>Практика test</title><main>На данном курсе нет практических заданий</main>"
             )
-            await prepare_page(ShortTimeoutPage(url), url)
+            await prepare_page(short_timeout_page(url), url)
             await page.set_content("<title>Практика test</title><main>Загрузка</main>")
             with pytest.raises(PlaywrightTimeoutError):
-                await prepare_page(ShortTimeoutPage(url), url)
+                await prepare_page(short_timeout_page(url), url)
             with pytest.raises(PlaywrightError, match="unexpected page"):
-                await prepare_page(ShortTimeoutPage(url.replace("abcos-3", "ks-3")), url)
+                await prepare_page(short_timeout_page(url.replace("abcos-3", "ks-3")), url)
             with pytest.raises(PlaywrightError, match="unexpected page"):
-                await prepare_page(ShortTimeoutPage("https://netology.ru/login"), url)
+                await prepare_page(short_timeout_page("https://netology.ru/login"), url)
             tests_url = practice_tests_url(START)
             assert tests_url is not None
             await page.set_content(
                 "<title>Практика test</title><main>На данном курсе нет тестов</main>"
             )
-            await prepare_page(ShortTimeoutPage(tests_url), tests_url)
+            await prepare_page(short_timeout_page(tests_url), tests_url)
             await page.set_content(
                 "<title>Практика test</title><main>Ошибка: вкладка недоступна</main>"
             )
             with pytest.raises(PlaywrightTimeoutError):
-                await prepare_page(ShortTimeoutPage(tests_url), tests_url)
+                await prepare_page(short_timeout_page(tests_url), tests_url)
             await page.route(
                 tests_url,
                 lambda route: route.fulfill(
@@ -152,7 +126,7 @@ def test_practice_readiness_accepts_loaded_empty_state_but_not_loading() -> None
                 ),
             )
             await page.goto(tests_url)
-            await prepare_page(ShortTimeoutPage(tests_url), tests_url)
+            await prepare_page(short_timeout_page(tests_url), tests_url)
             await browser.close()
 
     asyncio.run(check())

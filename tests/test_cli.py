@@ -1,30 +1,19 @@
 import asyncio
+from unittest.mock import Mock
 
 import pytest
+from playwright.async_api import Locator, Page
 
 from hse_lms_harvest.cli import build_parser, page_looks_logged_in, run_harvest
 
 
-class FakeLocator:
-    def __init__(self, text: str) -> None:
-        self.text = text
-
-    async def inner_text(self, timeout: int) -> str:
-        return self.text
-
-
-class FakePage:
-    def __init__(self, url: str, text: str, title: str = "") -> None:
-        self.url = url
-        self.text = text
-        self.title_text = title
-
-    def locator(self, selector: str) -> FakeLocator:
-        assert selector == "body"
-        return FakeLocator(self.text)
-
-    async def title(self) -> str:
-        return self.title_text
+def work_page(url: str, text: str, title: str = "") -> Mock:
+    page = Mock(spec_set=Page, url=url)
+    body = Mock(spec_set=Locator)
+    body.inner_text.return_value = text
+    page.locator.side_effect = {"body": body}.__getitem__
+    page.title.return_value = title
+    return page
 
 
 def test_harvest_opens_action_pages_by_default() -> None:
@@ -98,7 +87,7 @@ def test_harvest_debug_defaults_keep_error_bundles_compact() -> None:
 
 
 def test_lms_hse_work_list_page_counts_as_logged_in() -> None:
-    page = FakePage(
+    page = work_page(
         "https://lms.hse.ru/?ap_list=",
         "Мои работы (ВКР/КР/Проект)\nКалендарный период\nЗагружено\nСтатус проверки",
     )
@@ -107,7 +96,7 @@ def test_lms_hse_work_list_page_counts_as_logged_in() -> None:
 
 
 def test_lms_hse_work_detail_page_counts_as_logged_in() -> None:
-    page = FakePage(
+    page = work_page(
         "https://lms.hse.ru/?ap=&h_id=198E69F5-3D9F-499A-A062-BE98B54D3462",
         "Список работ\nФайл работы\nФайл презентации\nФайл приложения",
         title="Загрузка работы",

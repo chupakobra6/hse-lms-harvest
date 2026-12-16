@@ -1,5 +1,5 @@
 import json
-from types import SimpleNamespace
+from argparse import Namespace
 
 from hse_lms_harvest.debug import RunLogger
 from hse_lms_harvest.page_cache import load_page_reuse_index
@@ -26,7 +26,7 @@ def test_load_page_reuse_index_maps_url_and_final_url(tmp_path) -> None:
         ),
         encoding="utf-8",
     )
-    args = SimpleNamespace(page_cache="validate", reuse_dump=str(manifest_path))
+    args = Namespace(page_cache="validate", reuse_dump=str(manifest_path))
 
     reuse = load_page_reuse_index(args, tmp_path, tmp_path / "current", RunLogger(tmp_path / "log"))
 
@@ -36,7 +36,7 @@ def test_load_page_reuse_index_maps_url_and_final_url(tmp_path) -> None:
 
 
 def test_load_page_reuse_index_can_be_disabled(tmp_path) -> None:
-    args = SimpleNamespace(page_cache="off", reuse_dump="")
+    args = Namespace(page_cache="off", reuse_dump="")
 
     assert (
         load_page_reuse_index(args, tmp_path, tmp_path / "current", RunLogger(tmp_path / "log"))

@@ -4,9 +4,10 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
-from playwright.async_api import async_playwright
+from playwright.async_api import BrowserContext, async_playwright
 
 from hse_lms_harvest.cli_args import build_parser
 from hse_lms_harvest.coverage import COVERAGE_VERSION, capture_contract, coverage_scope
@@ -58,7 +59,7 @@ def local_source(serve_http):
                     state.bodies += 1
                 self.wfile.write(body)
 
-        def log_message(self, *_args):
+        def log_message(self, format, *args):
             pass
 
     state.url = serve_http(Handler)
@@ -103,7 +104,7 @@ def test_files_require_freshness_not_same_length_or_type(
 
     async def run():
         async with async_playwright() as playwright:
-            context = SimpleNamespace(request=await playwright.request.new_context())
+            context = Mock(spec_set=BrowserContext, request=await playwright.request.new_context())
             try:
                 for iteration in range(2):
                     if iteration and changed:
@@ -143,7 +144,7 @@ def test_corrupted_hardlink_is_repaired_even_when_remote_validator_matches(tmp_p
 
     async def run():
         async with async_playwright() as playwright:
-            context = SimpleNamespace(request=await playwright.request.new_context())
+            context = Mock(spec_set=BrowserContext, request=await playwright.request.new_context())
             try:
                 for iteration in range(2):
                     files = tmp_path / str(iteration) / "files"
@@ -207,7 +208,7 @@ def test_smart_lms_requires_etag_for_html_but_not_other_hosts(
         requests.append(target)
         return SimpleNamespace(ok=True, headers={**date_only, "etag": new_tag})
 
-    context = SimpleNamespace(request=SimpleNamespace(head=head))
+    context = Mock(spec_set=BrowserContext, request=SimpleNamespace(head=head))
     result = asyncio.run(
         maybe_reuse_page(context, url, 1, args, reuse, tmp_path, logger, diagnostics)
     )
@@ -255,7 +256,7 @@ def test_page_reuse_validates_attachments_and_repairs_missing_files(
 
     async def run():
         async with async_playwright() as playwright:
-            context = SimpleNamespace(request=await playwright.request.new_context())
+            context = Mock(spec_set=BrowserContext, request=await playwright.request.new_context())
             try:
                 for iteration in range(3):
                     if iteration == 2:
@@ -319,7 +320,7 @@ def test_expected_attachment_returning_html_remains_unconfirmed(tmp_path, local_
             request = await playwright.request.new_context()
             try:
                 result = await download_one_file(
-                    SimpleNamespace(request=request),
+                    Mock(spec_set=BrowserContext, request=request),
                     tmp_path / "files",
                     Link("PDF", local_source.url + "/task.pdf", "file"),
                     tmp_path / "files/task.pdf",
@@ -402,7 +403,8 @@ def test_incremental_file_probe_skips_head_only_for_intact_etag_cache(
             result, oversized = await download("oversized")
             assert result.startswith("SKIP large") and not oversized.exists()
             assert source.counts["HEAD", path] == 2
-            assert cache.get(source.url + path)["etag"] == '"v2"'
+            entry = cache.get(source.url + path)
+            assert entry is not None and entry["etag"] == '"v2"'
             await context.close()
 
     asyncio.run(run())

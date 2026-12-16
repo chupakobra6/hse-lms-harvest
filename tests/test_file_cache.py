@@ -29,7 +29,11 @@ def test_metadata_from_headers_is_case_insensitive() -> None:
 
 
 def test_cache_entry_matches_by_etag() -> None:
-    entry = {"etag": '"abc"', "content_length": 100, "content_type": "application/pdf"}
+    entry: dict[str, object] = {
+        "etag": '"abc"',
+        "content_length": 100,
+        "content_type": "application/pdf",
+    }
 
     assert cache_entry_matches(entry, FileMetadata(etag='"abc"', content_length=200))
     assert not cache_entry_matches(entry, FileMetadata(etag='"changed"', content_length=100))

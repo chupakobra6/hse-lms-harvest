@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import BrowserContext, Page
 
 from hse_lms_harvest import cli, credentials
 
@@ -193,9 +194,8 @@ def test_netology_login_selects_its_account_from_shared_env(
     credentials.store_password(
         "netology", "netology@example.edu", "netology-secret", env_file, credential_helper=helper
     )
-    page = SimpleNamespace(
-        url="about:blank", goto=AsyncMock(return_value=None), wait_for_load_state=AsyncMock()
-    )
+    page = Mock(spec_set=Page, url="about:blank")
+    page.goto.return_value = None
     monkeypatch.setattr(cli, "page_looks_logged_in", AsyncMock(return_value=False))
     monkeypatch.setattr(cli, "maybe_click_login", AsyncMock())
     monkeypatch.setattr(cli, "save_screenshot", AsyncMock())
@@ -214,16 +214,17 @@ def test_netology_login_selects_its_account_from_shared_env(
     )
     asyncio.run(
         cli.ensure_logged_in(
-            SimpleNamespace(),
+            Mock(spec_set=BrowserContext),
             page,
             args.url,
             args,
             tmp_path,
-            SimpleNamespace(log=Mock()),
-            None,
-            SimpleNamespace(error=AsyncMock()),
+            Mock(spec_set=cli.RunLogger),
+            cli.ScreenshotPolicy(mode="off"),
+            Mock(spec_set=cli.DiagnosticRecorder),
         )
     )
+    assert login.await_args is not None
     assert login.await_args.args[2:4] == ("netology@example.edu", "netology-secret")
 
 
@@ -323,10 +324,9 @@ def test_headless_login_does_not_wait_for_manual_auth_when_secret_unavailable(
     configure(env_file, helper)
     if mode == "interaction-required":
         (tmp_path / "mode").write_text(mode)
-    page = SimpleNamespace(
-        url="about:blank", goto=AsyncMock(return_value=None), wait_for_load_state=AsyncMock()
-    )
-    diagnostics = SimpleNamespace(error=AsyncMock())
+    page = Mock(spec_set=Page, url="about:blank")
+    page.goto.return_value = None
+    diagnostics = Mock(spec_set=cli.DiagnosticRecorder)
     manual_wait = AsyncMock()
     monkeypatch.setattr(cli, "page_looks_logged_in", AsyncMock(return_value=False))
     monkeypatch.setattr(cli, "maybe_click_login", AsyncMock())
@@ -346,13 +346,13 @@ def test_headless_login_does_not_wait_for_manual_auth_when_secret_unavailable(
     with pytest.raises(credentials.CredentialError):
         asyncio.run(
             cli.ensure_logged_in(
-                SimpleNamespace(),
+                Mock(spec_set=BrowserContext),
                 page,
                 "about:blank",
                 args,
                 tmp_path,
-                SimpleNamespace(log=Mock()),
-                None,
+                Mock(spec_set=cli.RunLogger),
+                cli.ScreenshotPolicy(mode="off"),
                 diagnostics,
             )
         )
@@ -363,10 +363,9 @@ def test_headless_login_does_not_wait_for_manual_auth_when_secret_unavailable(
 def test_headless_login_without_auto_login_fails_without_waiting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    page = SimpleNamespace(
-        url="about:blank", goto=AsyncMock(return_value=None), wait_for_load_state=AsyncMock()
-    )
-    diagnostics = SimpleNamespace(error=AsyncMock())
+    page = Mock(spec_set=Page, url="about:blank")
+    page.goto.return_value = None
+    diagnostics = Mock(spec_set=cli.DiagnosticRecorder)
     manual_wait = AsyncMock()
     monkeypatch.setattr(cli, "page_looks_logged_in", AsyncMock(return_value=False))
     monkeypatch.setattr(cli, "maybe_click_login", AsyncMock())
@@ -376,13 +375,13 @@ def test_headless_login_without_auto_login_fails_without_waiting(
     with pytest.raises(credentials.CredentialError, match="--headed"):
         asyncio.run(
             cli.ensure_logged_in(
-                SimpleNamespace(),
+                Mock(spec_set=BrowserContext),
                 page,
                 "about:blank",
                 args,
                 tmp_path,
-                SimpleNamespace(log=Mock()),
-                None,
+                Mock(spec_set=cli.RunLogger),
+                cli.ScreenshotPolicy(mode="off"),
                 diagnostics,
             )
         )
@@ -442,23 +441,22 @@ def test_login_start_connection_closed(
 
 
 def test_login_start_keeps_interrupted_sso_redirect() -> None:
-    page = SimpleNamespace(url="about:blank", wait_for_load_state=AsyncMock())
+    page = Mock(spec_set=Page, url="about:blank")
 
     async def redirect(*args, **kwargs):
         page.url = "https://sso.invalid/login"
         raise cli.PlaywrightError("net::ERR_ABORTED")
 
-    page.goto = AsyncMock(side_effect=redirect)
+    page.goto.side_effect = redirect
     asyncio.run(cli.open_login_start(page, "https://lms.invalid/", Mock(), Mock()))
     page.goto.assert_awaited_once()
 
 
 @pytest.mark.parametrize("status", [429, 503])
 def test_login_start_does_not_retry_server_refusal(status: int) -> None:
-    page = SimpleNamespace(
-        url="about:blank", goto=AsyncMock(return_value=SimpleNamespace(status=status))
-    )
-    diagnostics = SimpleNamespace(error=AsyncMock())
+    page = Mock(spec_set=Page, url="about:blank")
+    page.goto.return_value = SimpleNamespace(status=status)
+    diagnostics = Mock(spec_set=cli.DiagnosticRecorder)
     with pytest.raises(cli.LoginNavigationError, match=f"HTTP {status}"):
         asyncio.run(cli.open_login_start(page, "https://lms.invalid/", Mock(), diagnostics))
     page.goto.assert_awaited_once()

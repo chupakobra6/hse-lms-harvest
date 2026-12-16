@@ -1,4 +1,5 @@
 import json
+from argparse import Namespace
 from dataclasses import asdict
 
 from hse_lms_harvest.cli import run_migrate
@@ -141,7 +142,7 @@ def test_migrate_regenerates_dump_files_from_existing_manifest(tmp_path) -> None
         encoding="utf-8",
     )
 
-    run_migrate(type("Args", (), {"out": str(tmp_path), "latest_only": False})())
+    run_migrate(Namespace(out=str(tmp_path), latest_only=False))
 
     migrated = json.loads((dump / "manifest.json").read_text(encoding="utf-8"))
     assert migrated["format_version"] == FORMAT_VERSION

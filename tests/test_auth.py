@@ -1,14 +1,10 @@
 import asyncio
+from unittest.mock import Mock
+
+from playwright.async_api import Page
 
 from hse_lms_harvest.auth import HSE_SSO_LOGIN_SELECTORS, maybe_click_hse_sso_login
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.lines: list[str] = []
-
-    def log(self, message: str) -> None:
-        self.lines.append(message)
+from hse_lms_harvest.debug import RunLogger
 
 
 class FakeLocator:
@@ -30,39 +26,35 @@ class FakeLocator:
         self.clicked = True
 
 
-class FakePage:
-    def __init__(self, visible_selector: str | None) -> None:
-        self.visible_selector = visible_selector
-        self.locators: dict[str, FakeLocator] = {}
-        self.waited = False
-
-    def locator(self, selector: str) -> FakeLocator:
-        locator = FakeLocator(visible=selector == self.visible_selector)
-        self.locators[selector] = locator
-        return locator
-
-    async def wait_for_load_state(self, state: str, timeout: int) -> None:
-        self.waited = True
+def login_page(visible_selector: str | None) -> tuple[Mock, dict[str, FakeLocator]]:
+    locators = {
+        selector: FakeLocator(visible=selector == visible_selector)
+        for selector in HSE_SSO_LOGIN_SELECTORS
+    }
+    page = Mock(spec_set=Page)
+    page.locator.side_effect = locators.__getitem__
+    return page, locators
 
 
 def test_maybe_click_hse_sso_login_clicks_elk_button() -> None:
-    page = FakePage('button:has-text("Войти через ЕЛК")')
-    logger = FakeLogger()
+    page, locators = login_page('button:has-text("Войти через ЕЛК")')
+    logger = Mock(spec_set=RunLogger)
 
     clicked = asyncio.run(maybe_click_hse_sso_login(page, logger))
 
     assert clicked is True
-    assert page.locators['button:has-text("Войти через ЕЛК")'].clicked is True
-    assert page.waited is True
-    assert logger.lines == ["auto-login clicked HSE SSO login"]
+    assert locators['button:has-text("Войти через ЕЛК")'].clicked is True
+    page.wait_for_load_state.assert_awaited_once()
+    logger.log.assert_called_once_with("auto-login clicked HSE SSO login")
 
 
 def test_maybe_click_hse_sso_login_ignores_page_without_elk_button() -> None:
-    page = FakePage(None)
-    logger = FakeLogger()
+    page, locators = login_page(None)
+    logger = Mock(spec_set=RunLogger)
 
     clicked = asyncio.run(maybe_click_hse_sso_login(page, logger))
 
     assert clicked is False
-    assert set(page.locators) == set(HSE_SSO_LOGIN_SELECTORS)
-    assert logger.lines == []
+    assert {call.args[0] for call in page.locator.call_args_list} == set(HSE_SSO_LOGIN_SELECTORS)
+    assert not any(locator.clicked for locator in locators.values())
+    logger.log.assert_not_called()

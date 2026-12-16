@@ -1,9 +1,10 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import BrowserContext
 
 from hse_lms_harvest.debug import DiagnosticRecorder, RunLogger, ScreenshotPolicy
 from hse_lms_harvest.downloads import (
@@ -108,7 +109,7 @@ def test_download_reads_resource_wrapper_without_ignoring_the_file_server_opt_ou
         body=AsyncMock(return_value=b"%PDF-test"),
     )
     get = AsyncMock(side_effect=[wrapper, pdf])
-    context = SimpleNamespace(request=SimpleNamespace(get=get))
+    context = Mock(spec_set=BrowserContext, request=SimpleNamespace(get=get))
     logger = RunLogger(tmp_path / "harvest.log")
     diagnostics = DiagnosticRecorder(
         tmp_path / "debug", logger, ScreenshotPolicy(mode="off"), dump_mode="off"
@@ -154,9 +155,10 @@ def test_download_files_skips_personal_submission_files(tmp_path) -> None:
         "submission_files/2/my-answer.docx"
     )
 
+    context = Mock(spec_set=BrowserContext)
     results = asyncio.run(
         download_files(
-            object(),
+            context,
             tmp_path / "files",
             [Link("Мой ответ", url, "file")],
             "https://edu.hse.ru/course/view.php?id=1",
@@ -175,6 +177,7 @@ def test_download_files_skips_personal_submission_files(tmp_path) -> None:
     )
 
     assert results == []
+    assert not context.mock_calls
     assert not (tmp_path / "files").exists()
 
 
@@ -213,7 +216,7 @@ def test_cache_without_extension_metadata_is_refreshed_instead_of_materialized(
     tmp_path,
 ) -> None:
     cache = FileCache(tmp_path / "cache")
-    incomplete = {"path": "files/aa/hash"}
+    incomplete: dict[str, object] = {"path": "files/aa/hash"}
     source = cache.entry_path(incomplete)
     source.parent.mkdir(parents=True)
     source.write_bytes(b"data")
@@ -265,7 +268,7 @@ def test_course_resources_cache_static_assets_but_revalidate_document_and_data(
             self.end_headers()
             self.wfile.write(body[1].encode())
 
-        def log_message(self, *_args):
+        def log_message(self, format, *args):
             pass
 
     url = serve_http(Handler)
