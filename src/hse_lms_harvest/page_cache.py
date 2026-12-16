@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import urlparse
 
 from playwright.async_api import BrowserContext, Page
 from playwright.async_api import Error as PlaywrightError
 
-from .coverage import COVERAGE_VERSION, capture_contract, coverage_scope
+from .coverage import COVERAGE_VERSION, ResumeCoverage, capture_contract, coverage_scope
 from .debug import DiagnosticRecorder, RunLogger, safe_url
 from .downloads import concise_error, download_files, page_download_links
 from .file_cache import FileCache
@@ -35,7 +35,7 @@ class PageReuseIndex:
     manifest_path: Path
     dump_dir: Path
     pages_by_url: dict[str, PageCapture]
-    coverage: dict = field(default_factory=dict)
+    coverage: ResumeCoverage | None = None
     profile_dir: str = ""
 
     def get(self, url: str) -> PageCapture | None:
@@ -76,9 +76,11 @@ def load_page_reuse_index(
         logger.log("page cache has no previous manifest")
         return None
 
-    is_resume_checkpoint = (explicit_resume or resume_scope is not None) and reuse.coverage.get(
-        "status"
-    ) == "partial"
+    is_resume_checkpoint = (
+        (explicit_resume or resume_scope is not None)
+        and reuse.coverage is not None
+        and reuse.coverage["status"] == "partial"
+    )
     if not reuse.pages_by_url and not is_resume_checkpoint:
         logger.log(f"page cache empty in {reuse.manifest_path}")
         return None
@@ -90,8 +92,6 @@ def load_page_reuse_index(
 def _index_manifest(manifest_path: Path, manifest: dict[str, Any]) -> PageReuseIndex:
     pages_by_url: dict[str, PageCapture] = {}
     coverage = manifest.get("coverage")
-    if not isinstance(coverage, dict):
-        coverage = {}
     for page in pages_from_manifest(manifest):
         for url in (page.url, page.final_url):
             key = strip_fragment(url)
@@ -102,7 +102,7 @@ def _index_manifest(manifest_path: Path, manifest: dict[str, Any]) -> PageReuseI
         manifest_path=manifest_path,
         dump_dir=manifest_path.parent,
         pages_by_url=pages_by_url,
-        coverage=coverage,
+        coverage=coverage if _is_resume_coverage(coverage) else None,
         profile_dir=manifest.get("profile_dir", ""),
     )
 
@@ -137,14 +137,14 @@ def _load_automatic_resume_index(
             )
             if not matches_scope and fallback is not None:
                 continue
-            if matches_scope:
-                _validate_resume_urls(coverage)
             pages = manifest.get("pages", None if matches_scope else [])
             if not isinstance(pages, list) or not all(isinstance(page, dict) for page in pages):
                 raise ValueError("manifest pages must be a list of objects")
             reuse = _index_manifest(path, manifest)
             if matches_scope:
-                if coverage["status"] == "complete" and not reuse.pages_by_url:
+                if reuse.coverage is None:
+                    raise ValueError("invalid resume coverage")
+                if reuse.coverage["status"] == "complete" and not reuse.pages_by_url:
                     raise ValueError("complete manifest contains no pages")
                 return reuse
             if reuse.pages_by_url:
@@ -156,7 +156,16 @@ def _load_automatic_resume_index(
     return fallback
 
 
-def _validate_resume_urls(coverage: dict[str, Any]) -> None:
+def _is_resume_coverage(coverage: object) -> TypeGuard[ResumeCoverage]:
+    if (
+        not isinstance(coverage, dict)
+        or type(coverage.get("version")) is not int
+        or coverage["version"] != COVERAGE_VERSION
+        or coverage.get("status") not in ("partial", "complete")
+        or not isinstance(coverage.get("scope"), dict)
+    ):
+        return False
+    seen: set[str] = set()
     for key in ("confirmed_urls", "remaining_urls", "deferred_urls"):
         if key == "deferred_urls" and key not in coverage:
             continue
@@ -164,7 +173,11 @@ def _validate_resume_urls(coverage: dict[str, Any]) -> None:
         if not isinstance(urls, list) or not all(
             isinstance(url, str) and url.strip() for url in urls
         ):
-            raise ValueError(f"coverage.{key} must be a list of URLs")
+            return False
+        if not seen.isdisjoint(urls):
+            return False
+        seen.update(urls)
+    return True
 
 
 def _warn_skipped_manifest(
@@ -207,9 +220,8 @@ async def maybe_reuse_page(
     incremental = getattr(args, "smart_lms_incremental", False)
     if incremental:
         if (
-            reuse.coverage.get("version") != COVERAGE_VERSION
-            or reuse.coverage.get("status") not in {"complete", "partial"}
-            or reuse.coverage.get("scope") != coverage_scope(args, args.url)
+            reuse.coverage is None
+            or reuse.coverage["scope"] != coverage_scope(args, args.url)
             or reuse.profile_dir != str(Path(args.profile).expanduser().resolve())
         ):
             return None

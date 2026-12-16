@@ -248,6 +248,8 @@ def test_page_reuse_validates_attachments_and_repairs_missing_files(
             "version": COVERAGE_VERSION,
             "status": "complete",
             "scope": coverage_scope(args, url),
+            "confirmed_urls": [url],
+            "remaining_urls": [],
         }
     logger, diagnostics = diagnostic(tmp_path)
 

@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -23,7 +23,7 @@ MOODLE_SESSION_RE = re.compile(r"MoodleSession=[^;\s]+")
 @dataclass(frozen=True)
 class ScreenshotPolicy:
     mode: str = "key"
-    image_type: str = "jpeg"
+    image_type: Literal["jpeg", "png"] = "jpeg"
     quality: int = 55
     retain: int = 40
 
@@ -245,15 +245,13 @@ async def save_screenshot(
     name = f"{stamp}-{stable_slug(label, fallback='page')}.{extension}"
     path = screenshots_dir / name
     try:
-        kwargs = {
-            "path": str(path),
-            "full_page": False,
-            "type": policy.image_type,
-            "timeout": 5_000,
-        }
-        if policy.image_type == "jpeg":
-            kwargs["quality"] = policy.quality
-        await page.screenshot(**kwargs)
+        await page.screenshot(
+            path=path,
+            full_page=False,
+            type=policy.image_type,
+            timeout=5_000,
+            quality=policy.quality if policy.image_type == "jpeg" else None,
+        )
     except PlaywrightError as exc:
         logger.log(f"screenshot failed: {safe_error(exc)}")
         return None

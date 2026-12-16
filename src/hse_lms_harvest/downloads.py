@@ -284,7 +284,11 @@ async def download_one_file(
 
         cached = file_cache.get(link.url) if file_cache is not None else None
         conditional_headers = {}
-        if cached and not cache_entry_can_name_target(cached, target, file_cache):
+        if (
+            file_cache is not None
+            and cached
+            and not cache_entry_can_name_target(cached, target, file_cache)
+        ):
             cached = None
         if cached:
             if cached.get("etag"):
@@ -294,7 +298,7 @@ async def download_one_file(
         response = await context.request.get(
             link.url, timeout=max(1, file_download_timeout_ms), headers=conditional_headers
         )
-        if response.status == 304 and cached and conditional_headers:
+        if response.status == 304 and file_cache is not None and cached and conditional_headers:
             target = target_with_metadata_extension(target, metadata_from_cache_entry(cached))
             materialized = file_cache.materialize(cached, target)
             if materialized is not None:

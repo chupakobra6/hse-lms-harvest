@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from typing import Literal, NotRequired, TypedDict
 
 from .model import PageCapture
 from .netology import is_netology_url
@@ -10,6 +11,21 @@ from .smart_lms import MAX_AGE_DAYS, detail_due
 CAPTURE_VERSION = 7
 MOODLE_ASSIGNMENTS_CAPTURE_VERSION = 8
 COVERAGE_VERSION = 1
+
+
+class ResumeCoverage(TypedDict):
+    version: int
+    status: Literal["complete", "partial", "unknown"]
+    scope: dict[str, object]
+    confirmed_urls: list[str]
+    remaining_urls: list[str]
+    deferred_urls: NotRequired[list[str]]
+
+
+class Coverage(ResumeCoverage):
+    stop_reason: str
+    detail_refresh_due_at: NotRequired[str]
+    detail_max_age_hours: NotRequired[int]
 
 
 def capture_contract(args: argparse.Namespace) -> dict[str, object]:
@@ -66,7 +82,7 @@ def make_coverage(
     remaining: list[str],
     *,
     stop_reason: str = "",
-) -> dict[str, object]:
+) -> Coverage:
     failed = [strip_fragment(page.url) for page in pages if not page_confirmed(page)]
     pending = list(dict.fromkeys([*map(strip_fragment, remaining), *failed]))
     trusted = args.page_cache == "trust" or (args.download_files and args.trust_file_cache)
@@ -78,16 +94,7 @@ def make_coverage(
         and page_confirmed(p)
         and (due := detail_due(p))
     }
-    return {
-        **(
-            {
-                "deferred_urls": list(deferred),
-                "detail_refresh_due_at": min(deferred.values()).isoformat(),
-                "detail_max_age_hours": MAX_AGE_DAYS * 24,
-            }
-            if deferred
-            else {}
-        ),
+    coverage: Coverage = {
         "version": COVERAGE_VERSION,
         "status": status,
         "scope": coverage_scope(args, start_url),
@@ -105,3 +112,8 @@ def make_coverage(
             stop_reason or ("capture_error" if failed else "max_pages" if pending else "exhausted")
         ),
     }
+    if deferred:
+        coverage["deferred_urls"] = list(deferred)
+        coverage["detail_refresh_due_at"] = min(deferred.values()).isoformat()
+        coverage["detail_max_age_hours"] = MAX_AGE_DAYS * 24
+    return coverage

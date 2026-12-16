@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import asdict
 from pathlib import Path
+from typing import TypedDict
 
 from .model import Button, Link, PageCapture
 from .snapshot_storage import RenderWriter
@@ -171,6 +172,22 @@ def write_summary(
     writer.write(path, text) if writer else path.write_text(text, encoding="utf-8")
 
 
+class NavigationNode(TypedDict):
+    title: str
+    md: str
+    json: str
+    files: list[str]
+    errors: int
+    children: list[NavigationNode]
+
+
+class Navigation(TypedDict):
+    page_count: int
+    file_count: int
+    tree: list[NavigationNode]
+    files: list[dict[str, str]]
+
+
 def write_navigation(
     out_dir: Path,
     pages: list[PageCapture],
@@ -213,7 +230,7 @@ def write_navigation(
 def navigation_data(
     pages: list[PageCapture],
     common_links: set[LinkKey] | None = None,
-) -> dict[str, object]:
+) -> Navigation:
     common_links = common_links or set()
     page_by_url = page_url_index(pages)
     children_by_parent: dict[int, list[int]] = {page.index: [] for page in pages}
@@ -259,7 +276,7 @@ def navigation_node(
     page: PageCapture,
     page_by_index: dict[int, PageCapture],
     children_by_parent: dict[int, list[int]],
-) -> dict[str, object]:
+) -> NavigationNode:
     files = compact_downloaded_files(page.downloaded_files)
     return {
         "title": page_markdown_heading(page),
@@ -276,7 +293,7 @@ def navigation_node(
 
 def append_navigation_nodes(
     lines: list[str],
-    nodes: list[dict[str, object]],
+    nodes: list[NavigationNode],
     *,
     depth: int = 0,
 ) -> None:
@@ -284,19 +301,19 @@ def append_navigation_nodes(
     for node in nodes:
         suffixes = []
         files = node["files"]
-        if isinstance(files, list) and files:
+        if files:
             suffixes.append(f"files: {len(files)}")
         if node["errors"]:
             suffixes.append(f"errors: {node['errors']}")
         suffix = f" ({', '.join(suffixes)})" if suffixes else ""
-        title = str(node["title"])
-        md_path = str(node["md"])
-        json_path = str(node["json"])
+        title = node["title"]
+        md_path = node["md"]
+        json_path = node["json"]
         lines.append(
             f"{indent}- {markdown_link(title, md_path)} · json: {markdown_link('json', json_path)}{suffix}"
         )
         children = node["children"]
-        if isinstance(children, list) and children:
+        if children:
             append_navigation_nodes(lines, children, depth=depth + 1)
 
 

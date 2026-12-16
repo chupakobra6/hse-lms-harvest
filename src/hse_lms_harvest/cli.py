@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from playwright.async_api import BrowserContext, Page, async_playwright
+from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
 from playwright.async_api import Error as PlaywrightError
 
 from .auth import auto_login
@@ -28,7 +28,7 @@ from .cleanup import run_cleanup
 from .cli_args import build_parser
 from .club404 import export as export_club404
 from .course import resolve_course_url
-from .coverage import COVERAGE_VERSION, coverage_scope, make_coverage, page_confirmed
+from .coverage import COVERAGE_VERSION, Coverage, coverage_scope, make_coverage, page_confirmed
 from .credentials import (
     CredentialError,
     credentials_status,
@@ -410,7 +410,10 @@ async def run_harvest(args: argparse.Namespace) -> int:
     stop_reason = ""
     manifest: dict[str, Any] = {"pages": []}
 
-    def checkpoint(*, reason: str = "interrupted", render: bool = False) -> None:
+    def checkpoint(*, reason: str = "interrupted", render: bool = False) -> Coverage:
+        coverage = make_coverage(
+            args, resolved_start_url, pages, [*pending, *queue], stop_reason=reason
+        )
         manifest.update(
             {
                 "format_version": FORMAT_VERSION,
@@ -422,13 +425,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
                 ).isoformat(timespec="seconds"),
                 "profile_dir": str(profile),
                 "errors": errors,
-                "coverage": make_coverage(
-                    args,
-                    resolved_start_url,
-                    pages,
-                    [*pending, *queue],
-                    stop_reason=reason,
-                ),
+                "coverage": coverage,
                 "resumed_from": resumed_from,
                 "page_cache": {
                     "mode": args.page_cache,
@@ -459,6 +456,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
             # Finished captures are immutable until the final render.
             manifest["pages"].extend(asdict(page) for page in pages[len(manifest["pages"]) :])
             write_manifest(out_dir / "manifest.json", manifest)
+        return coverage
 
     async with async_playwright() as playwright:
         try:
@@ -513,20 +511,19 @@ async def run_harvest(args: argparse.Namespace) -> int:
                 )
             compatible = (
                 page_reuse is not None
-                and page_reuse.coverage.get("version") == COVERAGE_VERSION
-                and page_reuse.coverage.get("status") == "partial"
-                and page_reuse.coverage.get("scope") == scope
+                and page_reuse.coverage is not None
+                and page_reuse.coverage["status"] == "partial"
+                and page_reuse.coverage["scope"] == scope
             )
             if args.resume_dump and not compatible:
                 await close_context(context, logger, diagnostics)
                 raise RuntimeError("resume requires a partial dump with the same capture scope")
             if compatible:
-                resume_confirmed = set(page_reuse.coverage.get("confirmed_urls") or [])
+                resume_confirmed = set(page_reuse.coverage["confirmed_urls"])
                 resume_confirmed.update(page_reuse.coverage.get("deferred_urls") or [])
                 resumed_from = str(page_reuse.manifest_path)
                 resume_order = {
-                    url: index
-                    for index, url in enumerate(page_reuse.coverage.get("remaining_urls") or [])
+                    url: index for index, url in enumerate(page_reuse.coverage["remaining_urls"])
                 }
         live_refresh_urls = (
             {strip_fragment(resolved_start_url)} if args.refresh_start_page else set()
@@ -717,7 +714,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
 
         # All capture workers and file writes have finished. Preserve the final
         # result even if the persistent browser is slow to release its profile.
-        checkpoint(reason=stop_reason, render=True)
+        coverage = checkpoint(reason=stop_reason, render=True)
         await close_context(context, logger, diagnostics)
 
     logger.log(f"saved LMS dump: {out_dir}")
@@ -729,12 +726,12 @@ async def run_harvest(args: argparse.Namespace) -> int:
         + json.dumps(
             {
                 "manifest_path": str(out_dir / "manifest.json"),
-                "coverage_status": manifest["coverage"]["status"],
+                "coverage_status": coverage["status"],
                 "coverage_version": COVERAGE_VERSION,
             }
         )
     )
-    return 0 if manifest["coverage"]["status"] == "complete" else 1
+    return 0 if coverage["status"] == "complete" else 1
 
 
 async def close_context(
@@ -891,18 +888,16 @@ async def ensure_logged_in(
 
 
 async def launch_context(
-    playwright: Any, args: argparse.Namespace, profile: Path
+    playwright: Playwright, args: argparse.Namespace, profile: Path
 ) -> BrowserContext:
-    launch_args = {
-        "headless": args.headless,
-        "slow_mo": args.slow_mo,
-        "accept_downloads": True,
-        "viewport": {"width": 1440, "height": 1000},
-    }
-    channel = None if args.browser_channel == "chromium" else args.browser_channel
-    if channel:
-        launch_args["channel"] = channel
-    return await playwright.chromium.launch_persistent_context(str(profile), **launch_args)
+    return await playwright.chromium.launch_persistent_context(
+        str(profile),
+        headless=args.headless,
+        slow_mo=args.slow_mo,
+        accept_downloads=True,
+        viewport={"width": 1440, "height": 1000},
+        channel=None if args.browser_channel == "chromium" else args.browser_channel,
+    )
 
 
 if __name__ == "__main__":

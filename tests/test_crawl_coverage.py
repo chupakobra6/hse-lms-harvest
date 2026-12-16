@@ -69,7 +69,7 @@ def course_source(serve_http, no_shader_disk_cache):
                 with state.lock:
                     state.active -= 1
 
-        def log_message(self, *_args):
+        def log_message(self, format, *args):
             pass
 
     state.url = serve_http(Handler)
@@ -104,7 +104,17 @@ def args_for(tmp_path, source, *extra):
 def harvest(tmp_path, source, *extra):
     exit_code = asyncio.run(run_harvest(args_for(tmp_path, source, *extra)))
     path = latest_manifest_path(tmp_path / "dumps")
+    assert path is not None
     return exit_code, path, json.loads(path.read_text())
+
+
+def test_missing_browser_snapshot_is_not_confirmed(tmp_path, course_source, monkeypatch):
+    monkeypatch.setattr("hse_lms_harvest.capture.PAGE_SNAPSHOT_SCRIPT", "() => null")
+    code, path, manifest = harvest(tmp_path, course_source)
+    assert code == 1
+    assert manifest["coverage"]["confirmed_urls"] == []
+    assert manifest["coverage"]["remaining_urls"] == [course_source.url + "/course/view.php?id=1"]
+    assert "page_snapshot_failed" in (path.parent / "debug" / "events.jsonl").read_text()
 
 
 @pytest.mark.parametrize("assignments_only", [False, True])
@@ -137,7 +147,9 @@ def test_course_crawl_reaches_nested_assignment_without_following_forum_section(
     if assignments_only:
         args.visit_action_pages = True
     assert asyncio.run(run_harvest(args)) == 0
-    manifest = json.loads(latest_manifest_path(tmp_path / "dumps").read_text())
+    path = latest_manifest_path(tmp_path / "dumps")
+    assert path is not None
+    manifest = json.loads(path.read_text())
 
     assert not manifest["coverage"]["scope"]["visit_action_pages"]
     assignment = next(page for page in manifest["pages"] if page["url"].endswith("id=7"))
@@ -409,6 +421,22 @@ def test_resume_latest_skips_unreadable_manifest(tmp_path, course_source, conten
     assert "resume_manifest_unreadable" in events
 
 
+@pytest.mark.parametrize("invalid_field", ["confirmed_urls", "deferred_urls", "version"])
+def test_explicit_resume_rejects_malformed_coverage(tmp_path, course_source, invalid_field):
+    code, path, broken = harvest(tmp_path, course_source, "--max-pages", "1")
+    assert code == 1
+    coverage = broken["coverage"]
+    coverage[invalid_field] = {
+        "confirmed_urls": "not a list",
+        "deferred_urls": coverage["remaining_urls"],
+        "version": True,
+    }[invalid_field]
+    path.write_text(json.dumps(broken))
+
+    with pytest.raises(RuntimeError, match="same capture scope"):
+        harvest(tmp_path, course_source, "--resume-dump", str(path))
+
+
 @pytest.mark.parametrize("invalid_field", ["pages", "confirmed_urls", "remaining_urls"])
 def test_resume_latest_skips_invalid_checkpoint(tmp_path, course_source, invalid_field):
     code, previous, broken = harvest(tmp_path, course_source, "--max-pages", "1")
@@ -440,6 +468,7 @@ def test_resume_latest_skips_dangling_manifest(tmp_path, course_source):
     assert code == 0
     dangling.unlink()
     current = latest_manifest_path(tmp_path / "dumps")
+    assert current is not None
     complete = json.loads(current.read_text())
     assert complete["resumed_from"] == str(previous)
     events = (current.parent / "debug" / "events.jsonl").read_text()
@@ -649,6 +678,7 @@ def test_complete_atomic_snapshot_is_saved_before_browser_shutdown(
 
     async def inspect_before_close(*args, **kwargs):
         path = latest_manifest_path(tmp_path / "dumps")
+        assert path is not None
         saved.append(json.loads(path.read_text()))
         await close(*args, **kwargs)
 

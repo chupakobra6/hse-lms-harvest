@@ -6,7 +6,7 @@ import re
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import NotRequired, TypedDict
 from urllib.parse import parse_qs, urljoin, urlparse
 
 from playwright.async_api import BrowserContext, Page
@@ -226,6 +226,31 @@ OPEN_SUBMISSION_FORM_SCRIPT = """
 """
 
 
+class SnapshotLink(TypedDict):
+    href: str
+    text: str
+    title: NotRequired[str]
+    role: NotRequired[str]
+    courseIndex: NotRequired[bool]
+
+
+class SnapshotButton(TypedDict):
+    text: str
+    type: str
+    disabled: bool
+    action: str
+
+
+class PageSnapshot(TypedDict):
+    title: str
+    heading: str
+    text: str
+    links: list[SnapshotLink]
+    buttons: list[SnapshotButton]
+    forumRows: NotRequired[int]
+    archivedRows: NotRequired[int]
+
+
 async def capture_page(
     context: BrowserContext,
     page: Page,
@@ -361,12 +386,15 @@ async def capture_page(
     await save_screenshot(page, debug_dir, f"page-{index:04d}", logger, screenshots, kind="page")
     phases["readiness_ms"] = round((time.monotonic() - started) * 1000) - phases["navigation_ms"]
 
+    data: PageSnapshot | None
     try:
         if is_gradebook:
             data = await page.evaluate(GRADEBOOK_SNAPSHOT_SCRIPT)
         else:
             year = getattr(args, "forum_year", None)
             data = await page.evaluate(PAGE_SNAPSHOT_SCRIPT, [is_forum_index, year and year[:4]])
+            if data is None:
+                raise PlaywrightError("Page snapshot returned no data")
     except PlaywrightError as exc:
         capture.errors.append(f"snapshot: {safe_error(exc)}")
         logger.log(f"snapshot warning for {redact_url(url)}: {safe_error(exc)}")
@@ -380,7 +408,9 @@ async def capture_page(
         )
         data = {"title": await page.title(), "heading": "", "text": "", "links": [], "buttons": []}
 
-    if is_gradebook and (strip_fragment(page.url) != url or not data or not data["text"].strip()):
+    if data is None or (
+        is_gradebook and (strip_fragment(page.url) != url or not data["text"].strip())
+    ):
         capture.errors.append("snapshot: personal Moodle grade table did not open")
         await diagnostics.error(
             "moodle_gradebook_unverified",
@@ -488,7 +518,7 @@ async def capture_page(
     return capture
 
 
-def restore_inline_link_markdown(text: str, raw_links: list[dict[str, str]], base_url: str) -> str:
+def restore_inline_link_markdown(text: str, raw_links: list[SnapshotLink], base_url: str) -> str:
     def markdown_link(index: int, label: str = "") -> str:
         if index >= len(raw_links):
             return label
@@ -658,7 +688,7 @@ def capture_has_network_disconnect(capture: PageCapture) -> bool:
 
 
 def build_links(
-    raw_links: list[dict[str, Any]], base_url: str, *, assignments_only: bool = False
+    raw_links: list[SnapshotLink], base_url: str, *, assignments_only: bool = False
 ) -> list[Link]:
     result: list[Link] = []
     detail = assignments_only and urlparse(base_url).path.startswith("/mod/")
@@ -697,7 +727,7 @@ def build_links(
     return result
 
 
-def build_buttons(raw_buttons: list[dict[str, Any]]) -> list[Button]:
+def build_buttons(raw_buttons: list[SnapshotButton]) -> list[Button]:
     result: list[Button] = []
     seen: set[tuple[str, str]] = set()
     for raw in raw_buttons:

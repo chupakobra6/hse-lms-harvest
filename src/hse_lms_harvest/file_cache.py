@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,7 +110,7 @@ class FileCache:
 
 
 @contextmanager
-def _index_write_lock(path: Path) -> Iterator[None]:
+def _index_write_lock(path: Path) -> Generator[None, None, None]:
     # Keep one stable file to lock while index.json is atomically replaced.
     with path.open("a+b") as lock:
         if os.name == "nt":
