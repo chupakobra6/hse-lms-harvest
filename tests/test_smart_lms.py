@@ -78,6 +78,31 @@ def test_revision_activity_or_visibility_changes_invalidate_index():
         parse_index(outline(), ROOT + "0")
 
 
+@pytest.mark.parametrize("reason", ["stealth", "unavailable"])
+def test_moodle_unlisted_activities_never_authorize_deferral_or_new_links(reason):
+    data = outline()
+    section = {**data["section"][0], "id": "5", "sectionurl": SECTION[:-1] + "5", "cmlist": []}
+    extra = {**data["cm"][0], "id": "6", "sectionid": "5", "url": PAGE[:-1] + "6"}
+    data["section"].append(section)
+    data["course"]["sectionlist"].append("5")
+    data["cm"].append(extra)
+    with pytest.raises(ValueError, match="unexplained unlisted"):
+        parse_index(data, ROOT)
+    if reason == "stealth":
+        extra["stealth"] = True
+    else:
+        section["hasrestrictions"] = True
+        section.pop("sectionurl")
+    verified = parse_index(data, ROOT)
+    assert verified.eligible == {SECTION, PAGE}
+    extra["name"] = "Updated"
+    assert parse_index(data, ROOT).stamp != verified.stamp
+    for invalid in (["3"], ["999"]):
+        section["cmlist"] = invalid
+        with pytest.raises(ValueError, match="missing or duplicate"):
+            parse_index(data, ROOT)
+
+
 def test_detail_clock_cannot_advance_by_reuse_and_near_dates_stay_live():
     now = datetime(2026, 12, 27, 21, 30, tzinfo=UTC)
     index = parse_index(outline(), ROOT)
@@ -208,6 +233,10 @@ def test_browser_rotates_only_static_details_and_recovers_invalid_or_failed_page
     s.state["course"]["id"] = "999"
     assert "deferred_urls" not in s.sync()["coverage"]
     assert s.counts[ROOT] == s.counts[GRADE] == s.counts[TASK] == 6
+    events = (s.path.parent / "debug/events.jsonl").read_text().splitlines()
+    warning = next(json.loads(line) for line in events if "smart_lms_full_refresh" in line)
+    assert warning["details"]["reason"] == "unverified Moodle course"
+    assert "999" not in json.dumps(warning["details"])
 
 
 def test_empty_root_does_not_confirm_removals(smart_course):

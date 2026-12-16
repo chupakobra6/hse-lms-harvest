@@ -56,6 +56,8 @@ GLOSSARY_FILTER_QUERY_KEYS = {"hook", "mode", "sortkey", "sortorder"}
 NETWORK_DISCONNECT_MARKERS = (
     "net::ERR_INTERNET_DISCONNECTED",
     "net::ERR_NETWORK_CHANGED",
+    "net::ERR_CONNECTION_CLOSED",
+    "net::ERR_CONNECTION_RESET",
 )
 
 PAGE_SNAPSHOT_SCRIPT = """
@@ -274,6 +276,10 @@ async def capture_page(
             url=url,
             exc=exc,
         )
+    # A failed navigation can leave the preceding worker document in the tab.
+    # Never extract it, click its controls or schedule its links for this URL.
+    if capture.errors:
+        return capture
     phases["navigation_ms"] = round((time.monotonic() - started) * 1000)
     if urlparse(url).path == "/course/section.php" and strip_fragment(page.url) != strip_fragment(
         url
@@ -450,6 +456,7 @@ async def capture_page(
                 args.trust_file_cache,
                 file_cache,
                 diagnostics,
+                validation_page=page if getattr(args, "smart_lms_incremental", False) else None,
             )
 
         if download_lock is None:

@@ -46,7 +46,7 @@ from .debug import (
     safe_url,
     save_screenshot,
 )
-from .downloads import block_heavy_page_resource
+from .downloads import block_heavy_page_resource, filter_course_resources
 from .file_cache import FileCache
 from .gradebook import course_gradebook_url
 from .manifest import (
@@ -395,6 +395,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
     pages: list[PageCapture] = []
     visited: set[str] = set()
     queued: set[str] = set()
+    unavailable_sections: set[str] = set()
     queue: deque[str] = deque()
     downloaded_urls: set[str] = set()
     errors: list[str] = []
@@ -407,7 +408,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
     resumed_from = ""
     pending: list[str] = []
     stop_reason = ""
-    manifest: dict[str, Any] = {}
+    manifest: dict[str, Any] = {"pages": []}
 
     def checkpoint(*, reason: str = "interrupted", render: bool = False) -> None:
         manifest.update(
@@ -441,7 +442,6 @@ async def run_harvest(args: argparse.Namespace) -> int:
                     "errors_markdown": "debug/errors.md",
                 },
                 "page_count": len(pages),
-                "pages": [asdict(capture) for capture in pages],
             }
         )
         if render:
@@ -456,6 +456,8 @@ async def run_harvest(args: argparse.Namespace) -> int:
                     f"shared unchanged render: {writer.count} files, {writer.shared_bytes} logical bytes"
                 )
         else:
+            # Finished captures are immutable until the final render.
+            manifest["pages"].extend(asdict(page) for page in pages[len(manifest["pages"]) :])
             write_manifest(out_dir / "manifest.json", manifest)
 
     async with async_playwright() as playwright:
@@ -491,6 +493,10 @@ async def run_harvest(args: argparse.Namespace) -> int:
             worker = await context.new_page()
             worker.set_default_timeout(12_000)
             workers.append(worker)
+        if args.smart_lms_incremental and not args.load_page_assets:
+            await context.unroute("**/*", block_heavy_page_resource)
+            for worker in workers:
+                await filter_course_resources(worker, diagnostics)
         download_lock = asyncio.Lock()
 
         resolved_start_url = await resolve_course_url(
@@ -557,6 +563,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
                         file_cache=file_cache,
                         downloaded_urls=downloaded_urls,
                         course_index=course_index,
+                        validation_page=worker,
                     )
             if capture is not None:
                 return capture, True
@@ -611,7 +618,7 @@ async def run_harvest(args: argparse.Namespace) -> int:
                 while queue and len(batch) < len(workers):
                     url = queue.popleft()
                     url_key = strip_fragment(url)
-                    if url_key in visited:
+                    if url_key in visited or url_key in unavailable_sections:
                         continue
                     if url_key not in resume_confirmed and new_page_count >= args.max_pages:
                         pending.append(url_key)
@@ -622,9 +629,8 @@ async def run_harvest(args: argparse.Namespace) -> int:
                     batch.append((url, url_key, len(pages) + len(batch) + 1, workers[len(batch)]))
                 if not batch:
                     continue
-                # Preserve every in-flight URL before starting concurrent browser work.
+                # The last checkpoint already includes this entire batch in the queue.
                 pending.extend(item[1] for item in batch)
-                checkpoint()
                 results = await asyncio.gather(
                     *(capture_one(url, index, worker) for url, _, index, worker in batch),
                     return_exceptions=True,
@@ -655,9 +661,10 @@ async def run_harvest(args: argparse.Namespace) -> int:
                         "/course/view.php",
                         "/course/section.php",
                     }
-                    unavailable_sections = (
-                        unavailable_moodle_sections(capture) if from_course_outline else set()
-                    )
+                    if from_course_outline and not reused and page_confirmed(capture):
+                        # A parent can mark a section unavailable after a sidebar
+                        # link to the same section has already been queued.
+                        unavailable_sections.update(unavailable_moodle_sections(capture))
                     for link in capture.links:
                         if (
                             args.catalog_year
@@ -682,7 +689,6 @@ async def run_harvest(args: argparse.Namespace) -> int:
                         ):
                             queue.append(link.url)
                             queued.add(link_key)
-                    checkpoint()
                     if capture_has_network_disconnect(capture):
                         stop_reason = "capture_error"
                         diagnostics.warning(
@@ -695,6 +701,8 @@ async def run_harvest(args: argparse.Namespace) -> int:
                     raise failure
                 if stop_reason:
                     break
+                if queue:
+                    checkpoint()
         except (Exception, asyncio.CancelledError) as exc:
             stop_reason = "interrupted"
             errors.append(safe_error(exc) or type(exc).__name__)
@@ -703,13 +711,15 @@ async def run_harvest(args: argparse.Namespace) -> int:
                 "Harvest interrupted; checkpoint preserved",
                 exc=exc,
             )
-            checkpoint(reason=stop_reason, render=True)
             if isinstance(exc, asyncio.CancelledError):
+                checkpoint(reason=stop_reason, render=True)
                 raise
 
+        # All capture workers and file writes have finished. Preserve the final
+        # result even if the persistent browser is slow to release its profile.
+        checkpoint(reason=stop_reason, render=True)
         await close_context(context, logger, diagnostics)
 
-    checkpoint(reason=stop_reason, render=True)
     logger.log(f"saved LMS dump: {out_dir}")
     logger.log(f"summary: {out_dir / 'summary.md'}")
     logger.log(f"navigation: {out_dir / 'navigation.md'}")

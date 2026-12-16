@@ -54,7 +54,7 @@ def local_source(serve_http):
                 self.send_header("ETag", etag)
             self.end_headers()
             if include_body and status == 200:
-                if not is_page:
+                if not is_page and self.path != "/favicon.ico":
                     state.bodies += 1
                 self.wfile.write(body)
 
@@ -335,5 +335,72 @@ def test_expected_attachment_returning_html_remains_unconfirmed(tmp_path, local_
                 assert not (tmp_path / "files/task.pdf").exists()
             finally:
                 await request.dispose()
+
+    asyncio.run(run())
+
+
+def test_incremental_file_probe_skips_head_only_for_intact_etag_cache(
+    tmp_path, local_source, no_shader_disk_cache
+):
+    from hse_lms_harvest.downloads import filter_course_resources
+
+    source = local_source
+    cache = FileCache(tmp_path / "cache")
+    logger, diagnostics = diagnostic(tmp_path)
+    path = "/task.pdf"
+
+    async def run():
+        async with async_playwright() as playwright:
+            context = await playwright.chromium.launch_persistent_context(
+                tmp_path / "profile", channel="chrome", headless=True
+            )
+            page = context.pages[0]
+            await filter_course_resources(page, diagnostics)
+            await page.goto(source.url + "/course/view.php?id=1")
+
+            async def download(name):
+                files = tmp_path / name / "files"
+                result = await download_one_file(
+                    context,
+                    files,
+                    Link("File", source.url + path, "file"),
+                    files / "task.pdf",
+                    logger,
+                    False,
+                    10,
+                    1500,
+                    3000,
+                    False,
+                    cache,
+                    diagnostics,
+                    validation_page=page,
+                )
+                return result, files / "task.pdf"
+
+            _, first = await download("first")
+            assert first.read_bytes() == source.body
+            assert source.counts["HEAD", path] == source.counts["GET", path] == 1
+            result, reused = await download("same")
+            assert result.startswith("CACHED ") and reused.read_bytes() == source.body
+            assert source.bodies == 1 and source.counts["GET", path] == 2
+            assert source.counts["HEAD", path] == 1
+
+            source.etag = '"v2"'
+            source.body = b"newer"
+            _, replacement = await download("changed")
+            assert replacement.read_bytes() == source.body
+            assert source.counts["HEAD", path] == 1
+            replacement.write_bytes(b"corrupt")
+            _, repaired = await download("repaired")
+            assert repaired.read_bytes() == source.body
+            assert source.counts["HEAD", path] == 2
+
+            source.etag = '"v3"'
+            source.body = b"larger than the limit"
+            result, oversized = await download("oversized")
+            assert result.startswith("SKIP large") and not oversized.exists()
+            assert source.counts["HEAD", path] == 2
+            assert cache.get(source.url + path)["etag"] == '"v2"'
+            await context.close()
 
     asyncio.run(run())

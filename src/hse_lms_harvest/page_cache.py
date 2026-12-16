@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from playwright.async_api import BrowserContext
+from playwright.async_api import BrowserContext, Page
 from playwright.async_api import Error as PlaywrightError
 
 from .coverage import COVERAGE_VERSION, capture_contract, coverage_scope
@@ -191,6 +191,7 @@ async def maybe_reuse_page(
     file_cache: FileCache | None = None,
     downloaded_urls: set[str] | None = None,
     course_index: CourseIndex | None = None,
+    validation_page: Page | None = None,
 ) -> PageCapture | None:
     if reuse is None:
         return None
@@ -269,6 +270,7 @@ async def maybe_reuse_page(
             args.trust_file_cache,
             file_cache,
             diagnostics,
+            validation_page=validation_page if incremental else None,
         )
     logger.log(f"[{index}/{args.max_pages}] reused page cache {safe_url(url)}")
     diagnostics.event(

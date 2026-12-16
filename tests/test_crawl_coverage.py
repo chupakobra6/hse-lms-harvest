@@ -578,3 +578,80 @@ def test_archive_does_not_confirm_unrecognized_forum_links(tmp_path, course_sour
         tmp_path, course_source, "--url", course_source.url + index, "--forum-year", "2026/2027"
     )
     assert code == 1 and data["coverage"]["status"] == "partial"
+
+
+def test_parent_restriction_overrides_queued_sidebar_link_until_release(tmp_path, course_source):
+    source = course_source
+    root = "/course/view.php?id=1"
+    parent = "/course/section.php?id=10"
+    child = "/course/section.php?id=11"
+    source.pages = {
+        root: f'<a href="{parent}">Unit</a><a href="{child}">Webinar</a>',
+        parent: (
+            f'<p><a href="{child}">Webinar</a></p>'
+            f'<p><a href="{parent}">Go to section Webinar</a></p>'
+            "<p>Available from</p><p>Tomorrow</p>"
+        ),
+        child: "<h1>Released material</h1>",
+    }
+    code, _, snapshot = harvest(tmp_path, source)
+    assert code == 0
+    assert source.counts["GET", child] == 0
+    assert source.url + child not in snapshot["coverage"]["confirmed_urls"]
+    assert "Tomorrow" in snapshot["pages"][1]["text_lines"]
+
+    source.pages[parent] = f'<a href="{child}">Go to section Webinar</a>'
+    code, _, released = harvest(tmp_path, source)
+    assert code == 0
+    assert source.url + child in released["coverage"]["confirmed_urls"]
+    assert source.counts["GET", child] == 1
+
+
+def test_connection_closed_keeps_failed_and_unvisited_urls_for_resume(
+    tmp_path, course_source, monkeypatch
+):
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import Page
+
+    source = course_source
+    original = Page.goto
+
+    async def close_connection(page, url, **kwargs):
+        if url.endswith("/mod/page/view.php?id=1"):
+            raise PlaywrightError("Page.goto: net::ERR_CONNECTION_CLOSED")
+        return await original(page, url, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Page, "goto", close_connection)
+        code, path, broken = harvest(tmp_path, source)
+    assert code == 1
+    assert broken["coverage"]["stop_reason"] == "capture_error"
+    assert set(broken["coverage"]["remaining_urls"]) == {
+        source.url + "/mod/page/view.php?id=1",
+        source.url + "/mod/page/view.php?id=2",
+    }
+    assert not broken["pages"][1]["text_lines"]
+    assert not broken["pages"][1]["links"]
+    assert source.counts["GET", "/mod/page/view.php?id=2"] == 0
+    code, _, resumed = harvest(tmp_path, source, "--resume-dump", str(path))
+    assert code == 0
+    assert len(resumed["coverage"]["confirmed_urls"]) == 3
+
+
+def test_complete_atomic_snapshot_is_saved_before_browser_shutdown(
+    tmp_path, course_source, monkeypatch
+):
+    close = cli.close_context
+    saved = []
+
+    async def inspect_before_close(*args, **kwargs):
+        path = latest_manifest_path(tmp_path / "dumps")
+        saved.append(json.loads(path.read_text()))
+        await close(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "close_context", inspect_before_close)
+    code, _, snapshot = harvest(tmp_path, course_source, "--page-concurrency", "2")
+    assert code == 0
+    assert saved == [snapshot]
+    assert snapshot["coverage"]["status"] == "complete"
+    assert snapshot["page_count"] == 3

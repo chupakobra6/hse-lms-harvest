@@ -225,3 +225,71 @@ def test_cache_without_extension_metadata_is_refreshed_instead_of_materialized(
         tmp_path / "lecture",
         cache,
     )
+
+
+def test_course_resources_cache_static_assets_but_revalidate_document_and_data(
+    tmp_path, serve_http, no_shader_disk_cache
+):
+    from collections import Counter
+    from http.server import BaseHTTPRequestHandler
+
+    from playwright.async_api import async_playwright
+
+    from hse_lms_harvest.downloads import block_heavy_page_resource, filter_course_resources
+
+    counts = Counter()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            counts[self.path] += 1
+            body = {
+                "/app.js": (
+                    "text/javascript",
+                    "fetch('/data').then(r=>r.text()).then(t=>document.title=t)",
+                ),
+                "/style.css": ("text/css", "body {color:blue}"),
+                "/data": ("text/plain", str(counts[self.path])),
+            }.get(
+                self.path,
+                (
+                    "text/html",
+                    """
+                <link rel="stylesheet" href="/style.css">
+                <img src="/photo"><script src="/app.js"></script>
+            """,
+                ),
+            )
+            self.send_response(200)
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.send_header("Content-Type", body[0])
+            self.end_headers()
+            self.wfile.write(body[1].encode())
+
+        def log_message(self, *_args):
+            pass
+
+    url = serve_http(Handler)
+    diagnostics = DiagnosticRecorder(
+        tmp_path / "debug", RunLogger(tmp_path / "harvest.log"), ScreenshotPolicy(mode="off")
+    )
+
+    async def check():
+        async with async_playwright() as playwright:
+            context = await playwright.chromium.launch_persistent_context(
+                tmp_path / "profile", channel="chrome", headless=True
+            )
+            await context.route("**/*", block_heavy_page_resource)
+            page = context.pages[0]
+            await context.unroute("**/*", block_heavy_page_resource)
+            await filter_course_resources(page, diagnostics)
+            for i, path in enumerate(("/a", "/b", "/a"), 1):
+                await page.goto(url + path)
+                await page.wait_for_function(
+                    "i => document.title === String(i)", arg=i, timeout=2000
+                )
+            await context.close()
+
+    asyncio.run(check())
+    assert counts["/a"] == 2 and counts["/data"] == 3
+    assert counts["/style.css"] == counts["/app.js"] == 1
+    assert counts["/photo"] == 0

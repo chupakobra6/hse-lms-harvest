@@ -108,6 +108,10 @@ def detail_due(page: PageCapture) -> datetime | None:
     return None
 
 
+class InvalidOutline(ValueError):
+    """Fixed diagnostic reasons only; never expose response data."""
+
+
 def parse_index(state: dict, url: str) -> CourseIndex:
     course, sections, modules = state["course"], state["section"], state["cm"]
     match = COURSE_URL.fullmatch(url)
@@ -119,16 +123,30 @@ def parse_index(state: dict, url: str) -> CourseIndex:
         or course["editmode"] is not False
         or not sections
         or not isinstance(modules, list)
-        or course["sectionlist"] != [section["id"] for section in sections]
     ):
-        raise ValueError("unverified Moodle course")
+        raise InvalidOutline("unverified Moodle course")
+    if course["sectionlist"] != [section["id"] for section in sections]:
+        raise InvalidOutline("inconsistent Moodle section list")
     by_id = {cm["id"]: cm for cm in modules}
     by_section = {section["id"]: section for section in sections}
     if len(by_id) != len(modules) or len(by_section) != len(sections):
-        raise ValueError("duplicate Moodle id")
+        raise InvalidOutline("duplicate Moodle id")
     listed = [key for section in sections for key in section["cmlist"]]
-    if len(set(listed)) != len(listed) or set(listed) != set(by_id):
-        raise ValueError("incomplete Moodle section membership")
+    listed_ids = set(listed)
+    if len(listed_ids) != len(listed) or not listed_ids.issubset(by_id):
+        raise InvalidOutline("missing or duplicate listed Moodle activity")
+    # Moodle exports stealth activities in cm but not in section.cmlist.
+    # An unavailable section also omits its activity list. Keep those modules
+    # in the stamp, never use them as crawl targets or defer their sections.
+    live_sections = set()
+    for key in by_id.keys() - listed_ids:
+        cm = by_id[key]
+        owner = by_section.get(cm["sectionid"])
+        if cm.get("stealth") is not True and not (
+            owner and owner["hasrestrictions"] is True and not owner.get("sectionurl")
+        ):
+            raise InvalidOutline("unexplained unlisted Moodle activity")
+        live_sections.add(cm["sectionid"])
     # The first part is Moodle's course cacherev; the second is session-specific.
     # Navigating the course itself expands entries in the sidebar. This cosmetic
     # state is not a change to the section content, access or activity list.
@@ -139,18 +157,19 @@ def parse_index(state: dict, url: str) -> CourseIndex:
     eligible = set()
     for section in sections:
         if not isinstance(section["cmlist"], list):
-            raise ValueError("invalid Moodle section")
+            raise InvalidOutline("invalid Moodle section")
         items = [by_id[key] for key in section["cmlist"]]
         if any(cm["sectionid"] != section["id"] for cm in items):
-            raise ValueError("misplaced Moodle activity")
+            raise InvalidOutline("misplaced Moodle activity")
         parent = section
         seen = set()
         while True:
             if parent["id"] in seen:
-                raise ValueError("cyclic Moodle section")
+                raise InvalidOutline("cyclic Moodle section")
             seen.add(parent["id"])
             if (
-                parent["visible"] is not True
+                parent["id"] in live_sections
+                or parent["visible"] is not True
                 or parent["current"] is not False
                 or parent["hasrestrictions"] is not False
             ):
@@ -207,7 +226,7 @@ class IndexListener:
                 response = await self.response
                 batch = await response.json()
                 if not response.ok or len(batch) != 1 or batch[0]["error"] is not False:
-                    raise ValueError("unverified Moodle response")
+                    raise InvalidOutline("unverified Moodle response")
                 index = parse_index(json.loads(batch[0]["data"]), url)
                 diagnostics.event(
                     "info",
@@ -227,7 +246,10 @@ class IndexListener:
             diagnostics.warning(
                 "smart_lms_full_refresh",
                 "No comparable course outline; reading all details",
-                details={"exception": type(exc).__name__},
+                details={
+                    "exception": type(exc).__name__,
+                    **({"reason": str(exc)} if isinstance(exc, InvalidOutline) else {}),
+                },
             )
             return CourseIndex()
         finally:

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlparse
 
-from playwright.async_api import BrowserContext
+from playwright.async_api import BrowserContext, Page
 from playwright.async_api import Error as PlaywrightError
 
 from .classify import (
@@ -138,6 +138,8 @@ async def download_files(
     trust_file_cache: bool,
     file_cache: FileCache | None,
     diagnostics: DiagnosticRecorder,
+    *,
+    validation_page: Page | None = None,
 ) -> list[str]:
     downloaded: list[str] = []
     start_host = urlparse(start_url).netloc
@@ -193,6 +195,7 @@ async def download_files(
                 file_cache,
                 diagnostics,
                 skip_lms_file_server=skip_lms_file_server,
+                validation_page=validation_page,
             )
 
     results = await asyncio.gather(*(run_candidate(link, target) for link, target in candidates))
@@ -215,6 +218,7 @@ async def download_one_file(
     diagnostics: DiagnosticRecorder,
     *,
     skip_lms_file_server: bool = False,
+    validation_page: Page | None = None,
 ) -> str:
     try:
         if trust_file_cache and file_cache is not None:
@@ -230,9 +234,25 @@ async def download_one_file(
                         f"source:{safe_url(link.url)}"
                     )
 
-        head_metadata = await fetch_head_metadata(
-            context, link.url, logger, diagnostics, timeout_ms=file_head_timeout_ms
-        )
+        head_metadata = None
+        if validation_page is not None and file_cache and file_head_timeout_ms > 0:
+            entry = file_cache.get(link.url)
+            if (
+                entry
+                and entry.get("etag")
+                and cache_entry_can_name_target(entry, target, file_cache)
+            ):
+                head_metadata = await probe_cached_file(
+                    validation_page,
+                    link.url,
+                    entry,
+                    diagnostics,
+                    timeout_ms=file_download_timeout_ms,
+                )
+        if head_metadata is None:
+            head_metadata = await fetch_head_metadata(
+                context, link.url, logger, diagnostics, timeout_ms=file_head_timeout_ms
+            )
         skip_reason = download_skip_reason(
             link.url,
             head_metadata,
@@ -328,6 +348,8 @@ async def download_one_file(
             return skip_reason
 
         body = await response.body()
+        if max_file_bytes and len(body) > max_file_bytes:
+            return f"SKIP large ({format_bytes(len(body))}): {safe_url(link.url)}"
         target = target_with_metadata_extension(target, metadata)
 
         if file_cache is not None:
@@ -360,6 +382,54 @@ async def download_one_file(
             details={"label": link.text},
         )
         return f"ERROR {safe_error(exc)}: {safe_url(link.url)}"
+
+
+async def probe_cached_file(
+    page: Page,
+    url: str,
+    entry: dict[str, object],
+    diagnostics: DiagnosticRecorder,
+    *,
+    timeout_ms: int,
+) -> FileMetadata | None:
+    # APIRequestContext.get buffers the entire response, including an unexpectedly
+    # large replacement. Browser fetch exposes headers before reading the body.
+    source, target = urlparse(page.url), urlparse(url)
+    if (source.scheme, source.netloc) != (target.scheme, target.netloc):
+        return None
+    try:
+        result = await page.evaluate(
+            """async ([url, etag, timeout]) => {
+                const response = await fetch(url, {
+                    mode: "same-origin", cache: "no-store",
+                    headers: {"If-None-Match": etag},
+                    signal: AbortSignal.timeout(timeout)
+                });
+                await response.body?.cancel();
+                const headers = {};
+                for (const key of ["etag", "last-modified", "content-type", "content-disposition", "content-length"]) {
+                    headers[key] = response.headers.get(key) || "";
+                }
+                return {status: response.status, headers};
+            }""",
+            [url, entry["etag"], max(1, timeout_ms)],
+        )
+    except PlaywrightError:
+        diagnostics.warning(
+            "file_probe_failed", "Conditional file probe failed; checking HEAD", url=url
+        )
+        return None
+    if result["status"] == 304:
+        return metadata_from_cache_entry(entry)
+    if result["status"] == 200:
+        return metadata_from_headers(result["headers"])
+    diagnostics.warning(
+        "file_probe_http_error",
+        "Conditional file probe inconclusive; checking HEAD",
+        url=url,
+        details={"status": result["status"]},
+    )
+    return None
 
 
 async def fetch_head_metadata(
@@ -395,6 +465,37 @@ async def fetch_head_metadata(
         )
         return None
     return metadata_from_headers(response.headers)
+
+
+async def filter_course_resources(page: Page, diagnostics: DiagnosticRecorder) -> None:
+    """Leave Chromium's ordinary JS/CSS cache enabled, never trust cached course data."""
+    # Playwright routing disables the entire HTTP cache even for continued requests.
+    session = await page.context.new_cdp_session(page)
+
+    async def handle(event: dict) -> None:
+        request = event["request"]
+        kind = event["resourceType"].lower()
+        params = {"requestId": event["requestId"]}
+        method = "Fetch.continueRequest"
+        if should_block_page_resource(kind, request["url"], load_page_assets=False):
+            method = "Fetch.failRequest"
+            params["errorReason"] = "BlockedByClient"
+        elif kind not in {"script", "stylesheet"} and request["method"] == "GET":
+            # A fresh document or data request must hit the server even when the
+            # browser has a cacheable response from an earlier course visit.
+            params["headers"] = [
+                {"name": key, "value": value}
+                for key, value in request["headers"].items()
+                if key.lower() != "cache-control"
+            ] + [{"name": "Cache-Control", "value": "no-cache"}]
+        try:
+            await session.send(method, params)
+        except PlaywrightError:
+            # Closing the page or navigating away can cancel an intercepted request.
+            diagnostics.warning("course_request_cancelled", "Course resource request ended early")
+
+    session.on("Fetch.requestPaused", handle)
+    await session.send("Fetch.enable")
 
 
 async def block_heavy_page_resource(route: Any) -> None:
