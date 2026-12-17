@@ -7,7 +7,7 @@ help:
 		'  make test           Run pytest' \
 		'  make lint           Run ruff check' \
 		'  make format         Format with ruff' \
-		'  make check          Run format check, lint, and tests' \
+		'  make check          Run format check, lint, type checks, and tests' \
 		'  make doctor         Verify CLI entrypoints are importable' \
 		'  make smoke          Run a no-LMS about:blank smoke harvest' \
 		'  make migrate-current Regenerate current-subjects dump format locally' \
@@ -26,9 +26,10 @@ format:
 	uv run --extra dev ruff format .
 
 check:
-	uv run --extra dev ruff format --check .
-	uv run --extra dev ruff check .
-	uv run --extra dev pytest
+	uv run --locked --extra dev ruff format --check .
+	uv run --locked --extra dev ruff check .
+	uv run --locked --extra dev ty check src tests
+	uv run --locked --extra dev pytest
 
 doctor:
 	uv run hse-lms-harvest --help >/dev/null

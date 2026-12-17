@@ -220,6 +220,8 @@ uv run hse-lms-harvest migrate --out dumps/current-subjects
 
 ## Проверки
 
+`make check` проверяет форматирование и код через Ruff, типы в `src/` и `tests/` через ty и запускает pytest без обращения к LMS. Версии инструментов закреплены в `uv.lock`.
+
 ```bash
 make check
 make doctor
