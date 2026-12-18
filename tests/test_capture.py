@@ -1,5 +1,7 @@
 from argparse import Namespace
 
+import pytest
+
 from hse_lms_harvest.capture import (
     SnapshotLink,
     build_links,
@@ -24,7 +26,8 @@ def test_explicit_network_idle_wait_applies_to_all_pages() -> None:
     assert network_idle_timeout_for_url("https://edu.hse.ru/mod/page/view.php?id=1", args) == 750
 
 
-def test_network_disconnect_errors_are_fatal_for_current_subject() -> None:
+@pytest.mark.parametrize("reason", ["ERR_INTERNET_DISCONNECTED", "ERR_NETWORK_IO_SUSPENDED"])
+def test_network_disconnect_errors_are_fatal_for_current_subject(reason: str) -> None:
     assert capture_has_network_disconnect(
         PageCapture(
             index=1,
@@ -33,7 +36,7 @@ def test_network_disconnect_errors_are_fatal_for_current_subject() -> None:
             title="",
             heading="",
             text_lines=[],
-            errors=["navigation: Page.goto: net::ERR_INTERNET_DISCONNECTED"],
+            errors=[f"navigation: Page.goto: net::{reason}"],
         )
     )
 

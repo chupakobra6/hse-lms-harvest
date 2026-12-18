@@ -330,6 +330,31 @@ def test_error_is_partial_then_retry_completes_and_new_crawl_sees_real_removal(
     assert source.url + "/mod/page/view.php?id=2" not in removed["coverage"]["confirmed_urls"]
 
 
+def test_suspended_network_stops_before_next_batch_then_resumes(
+    tmp_path, course_source, monkeypatch
+):
+    original = cli.capture_page
+
+    async def suspend_on_first_detail(*args, **kwargs):
+        page = await original(*args, **kwargs)
+        if page.index == 2:
+            page.errors.append("navigation: Page.goto: net::ERR_NETWORK_IO_SUSPENDED")
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "capture_page", suspend_on_first_detail)
+        code, _, partial = harvest(tmp_path, course_source, "--page-concurrency", "1")
+    assert code == 1
+    assert partial["coverage"]["stop_reason"] == "capture_error"
+    assert len(partial["pages"]) == 2
+    assert len(partial["coverage"]["remaining_urls"]) == 2
+
+    code, _, complete = harvest(tmp_path, course_source, "--resume-latest")
+    assert code == 0
+    assert len(complete["coverage"]["confirmed_urls"]) == 3
+    assert not complete["coverage"]["remaining_urls"]
+
+
 def test_interruption_checkpoint_can_continue_and_migration_does_not_certify_old_dump(
     tmp_path, course_source, monkeypatch
 ):
